@@ -1,0 +1,42 @@
+[
+  {
+    "frequency": 538000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 546000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 562000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 586000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 602000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 610000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 642000000,
+    "system": "DVB-T2",
+    "bandwidth": 8000000
+  },
+  {
+    "frequency": 666000000,
+    "system": "DVB-T",
+    "bandwidth": 8000000
+  }
+]
