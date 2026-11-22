@@ -1,0 +1,43 @@
+# Binaries
+/dvbbridge
+/dvbbridge-rpi1
+/web/mpegts.js
+/web/mpegts.LICENSE
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries and coverage
+*.test
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Go workspace
+go.work
+go.work.sum
+
+# Dependency directories
+vendor/
+
+# Environment
+.env
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Runtime data
+/data/
+
+# Local mux exports
+/muxes-*.json
+
+# Tooling state
+.omc/
