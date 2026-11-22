@@ -1,0 +1,66 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # web/mpegts.js is gitignored but embedded via //go:embed web/*.
+      - name: Fetch viewer assets
+        run: make viewer-assets
+
+      - name: Test
+        run: make test
+
+      - name: Build linux/amd64 and linux/armv6 (rpi1)
+        run: |
+          make build rpi1
+          mkdir -p dist
+          mv dvbbridge      dist/dvbbridge-linux-amd64
+          mv dvbbridge-rpi1 dist/dvbbridge-linux-armv6
+          cd dist && sha256sum dvbbridge-* > SHA256SUMS && cat SHA256SUMS
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          api="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          auth="Authorization: token ${TOKEN}"
+          tag="${GITHUB_REF_NAME}"
+
+          # Reuse the release if this tag was already published (workflow re-run).
+          if body=$(curl -fsS -H "$auth" "$api/releases/tags/$tag"); then
+            echo "Release $tag exists, updating assets"
+          else
+            body=$(curl -fsS -X POST -H "$auth" -H 'Content-Type: application/json' \
+              -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\",\"draft\":false,\"prerelease\":false}" \
+              "$api/releases")
+          fi
+          id=$(printf '%s' "$body" | grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2)
+          [ -n "$id" ] || { echo "could not determine release id"; exit 1; }
+
+          # Drop assets with the same name so re-runs replace them.
+          for asset in $(printf '%s' "$body" | grep -o '"assets":\[.*' | grep -o '"id":[0-9]*' | cut -d: -f2); do
+            curl -fsS -X DELETE -H "$auth" "$api/releases/$id/assets/$asset"
+          done
+
+          for f in dist/*; do
+            echo "Uploading $f"
+            curl -fsS -X POST -H "$auth" \
+              -F "attachment=@$f" \
+              "$api/releases/$id/assets?name=$(basename "$f")" > /dev/null
+          done
