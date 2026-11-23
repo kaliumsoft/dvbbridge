@@ -49,6 +49,7 @@ type session struct {
 	started     time.Time
 	inputBytes  uint64
 	peakQueue   int
+	signal      *SignalStatus
 }
 
 // Sub receives whole TS packets in chunks; C is closed when the session ends
@@ -165,15 +166,16 @@ func (p *Pool) Release(sub *Sub) {
 
 type TunerStatus struct {
 	Device
-	Mux              *Mux    `json:"mux,omitempty"`
-	Viewers          int     `json:"viewers"`
-	Busy             bool    `json:"busy"`
-	InputBytes       uint64  `json:"inputBytes"`
-	InputMbps        float64 `json:"inputMbps"`
-	QueueChunks      int     `json:"queueChunks"`
-	PeakQueueChunks  int     `json:"peakQueueChunks"`
-	QueueCapacity    int     `json:"queueCapacity"`
-	QueueDisconnects uint64  `json:"queueDisconnects"`
+	Signal           *SignalStatus `json:"signal,omitempty"`
+	Mux              *Mux          `json:"mux,omitempty"`
+	Viewers          int           `json:"viewers"`
+	Busy             bool          `json:"busy"`
+	InputBytes       uint64        `json:"inputBytes"`
+	InputMbps        float64       `json:"inputMbps"`
+	QueueChunks      int           `json:"queueChunks"`
+	PeakQueueChunks  int           `json:"peakQueueChunks"`
+	QueueCapacity    int           `json:"queueCapacity"`
+	QueueDisconnects uint64        `json:"queueDisconnects"`
 }
 
 func (p *Pool) Status() []TunerStatus {
@@ -185,6 +187,7 @@ func (p *Pool) Status() []TunerStatus {
 		if s := sl.sess; s != nil && s.ctx.Err() == nil {
 			m := s.mux
 			st.Mux, st.Busy = &m, true
+			st.Signal = s.signal
 			st.InputBytes, st.PeakQueueChunks = s.inputBytes, s.peakQueue
 			if elapsed := time.Since(s.started).Seconds(); s.inputBytes > 0 && elapsed > 0 {
 				st.InputMbps = float64(s.inputBytes) * 8 / elapsed / 1e6
@@ -222,6 +225,31 @@ func (s *session) run(prev *session) {
 	// so the device is free before s.done lets the next session open it.
 	closeSrc := sync.OnceFunc(func() { src.Close() })
 	context.AfterFunc(s.ctx, closeSrc)
+	// Sample independently of transport reads, which may stall after lock loss.
+	// Never hold the pool mutex while issuing device ioctls.
+	if reader, ok := src.(interface{ Signal() SignalStatus }); ok {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				if s.ctx.Err() != nil {
+					return
+				}
+				sample := reader.Signal()
+				s.pool.mu.Lock()
+				s.signal = &sample
+				s.pool.mu.Unlock()
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		defer func() { <-done }()
+	}
 	eit := newSectionAssembler()
 	var carry []byte
 	for {

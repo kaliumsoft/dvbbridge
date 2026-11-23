@@ -47,6 +47,8 @@ type App struct {
 	uhfFrom         int
 	uhfTo           int
 	configuredMuxes []Mux
+	authUser        string
+	authPass        string
 }
 
 func writeFileAtomic(path string, v any) error {
@@ -106,14 +108,14 @@ func (a *App) muxes() []Mux {
 }
 
 // lanURL guesses the base URL from the first private IPv4 address.
-func lanURL(port string) string {
+func lanURL(scheme, port string) string {
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
 		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
-			return "http://" + net.JoinHostPort(n.IP.String(), port)
+			return scheme + "://" + net.JoinHostPort(n.IP.String(), port)
 		}
 	}
-	return "http://" + net.JoinHostPort("127.0.0.1", port)
+	return scheme + "://" + net.JoinHostPort("127.0.0.1", port)
 }
 
 func parseRange(s string) (from, to int, err error) {
@@ -133,8 +135,12 @@ func main() {
 	epgEvery := flag.Duration("epg-interval", 4*time.Hour, "how often idle tuners sweep every multiplex for guide data (0 disables)")
 	ssdp := flag.Bool("ssdp", true, "announce on the LAN with SSDP")
 	verbose := flag.Bool("verbose", true, "log scan attempts and tuner lock outcomes")
-	scanOnStart := flag.Bool("scan-on-start", true, "scan for channels on startup")
+	scanOnStart := flag.Bool("scan-on-start", false, "scan for channels on startup")
 	debug := flag.Bool("debug", false, "include verbose logs and driver diagnostics")
+	auth := flag.String("auth", "", "protect the web UI and /api with HTTP Basic Auth, as user:password (or set DVBBRIDGE_AUTH, or -auth-file)")
+	authFile := flag.String("auth-file", "", "file holding the HTTP Basic Auth user:password (keeps it out of the process list)")
+	tlsCert := flag.String("tls-cert", "", "TLS certificate file (serves HTTPS; requires -tls-key)")
+	tlsKey := flag.String("tls-key", "", "TLS private key file (requires -tls-cert)")
 	flag.Parse()
 	if *exportMuxes {
 		if err := exportSavedMuxes(filepath.Join(*data, "state.json"), os.Stdout); err != nil {
@@ -151,17 +157,43 @@ func main() {
 		diagnosticLevel.Set(slog.LevelWarn)
 	}
 
+	if (*tlsCert == "") != (*tlsKey == "") {
+		log.Fatal("-tls-cert and -tls-key must be set together")
+	}
 	_, port, err := net.SplitHostPort(*listen)
 	if err != nil {
 		log.Fatalf("invalid -listen: %v", err)
 	}
+	scheme := "http"
+	if *tlsCert != "" {
+		scheme = "https"
+	}
 	if *base == "" {
-		*base = lanURL(port)
+		*base = lanURL(scheme, port)
 	}
 	if u, err := url.Parse(*base); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		log.Fatal("invalid -base-url")
 	}
 	a := &App{base: strings.TrimRight(*base, "/"), dataDir: *data, epg: NewEPG()}
+	authPair := *auth
+	switch {
+	case authPair != "": // -auth wins
+	case os.Getenv("DVBBRIDGE_AUTH") != "":
+		authPair = os.Getenv("DVBBRIDGE_AUTH")
+	case *authFile != "":
+		b, err := os.ReadFile(*authFile)
+		if err != nil {
+			log.Fatalf("-auth-file: %v", err)
+		}
+		authPair = strings.TrimSpace(string(b))
+	}
+	if authPair != "" {
+		u, p, ok := strings.Cut(authPair, ":")
+		if !ok || u == "" {
+			log.Fatal("invalid auth credential, want user:password")
+		}
+		a.authUser, a.authPass = u, p
+	}
 	if *muxFile != "" {
 		a.configuredMuxes, err = loadMuxes(*muxFile)
 	} else {
@@ -236,7 +268,11 @@ func main() {
 		log.Print("starting automatic channel scan")
 		a.startScan(ctx)
 	}
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	serve := srv.ListenAndServe
+	if *tlsCert != "" {
+		serve = func() error { return srv.ListenAndServeTLS(*tlsCert, *tlsKey) }
+	}
+	if err := serve(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 	a.saveEPG()

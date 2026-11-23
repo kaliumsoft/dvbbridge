@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"encoding/xml"
@@ -199,7 +200,28 @@ func (a *App) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, page)
 	})
-	return mux
+	return a.withAuth(mux)
+}
+
+// withAuth gates the web UI ("/") and admin API ("/api/*") behind HTTP Basic
+// Auth when a credential is configured. Plex/HDHomeRun endpoints stay open
+// because that protocol cannot send credentials.
+func (a *App) withAuth(next http.Handler) http.Handler {
+	if a.authUser == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/api/") {
+			u, p, ok := r.BasicAuth()
+			if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(a.authUser)) != 1 ||
+				subtle.ConstantTimeCompare([]byte(p), []byte(a.authPass)) != 1 {
+				w.Header().Set("WWW-Authenticate", `Basic realm="DVB Bridge"`)
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (a *App) channel(match func(Channel) bool) (Channel, bool) {
@@ -439,19 +461,35 @@ button:disabled{opacity:.5}
 </style>
 <h1>DVB Bridge</h1><p class="mut">DVB-T/T2 tuner for Plex · <a href="/xmltv.xml">XMLTV guide</a> · <a href="/lineup.json">lineup</a></p>
 <h2>Tuners</h2><table id="tuners"></table>
+<p class="mut">Signal readings update every two seconds while tuned. Relative percentages are driver-specific. Error counters are cumulative, not error rates; unavailable readings are unsupported or not ready.</p>
 <h2>Last stream result</h2><p id="stream-result" class="mut">No stream attempts yet.</p>
 <h2>Channels <button id="scan">Scan</button> <span id="scanst" class="mut"></span></h2>
 <p class="mut" id="summary"></p>
 <section id="viewer" hidden aria-label="Live player">
  <h3></h3><video controls playsinline hidden></video><audio controls hidden></audio>
  <p role="status"></p>
- <button type="button" id="viewer-stop">Stop</button>
+ <p id="viewer-audio" class="mut" aria-live="polite"></p>
+ <button type="button" id="viewer-play" disabled>Play</button>
+ <button type="button" id="viewer-stop" disabled>Stop</button>
  <button type="button" id="viewer-copy">Copy stream URL</button>
  <a target="_blank" rel="noopener">Raw stream</a>
 </section>
 <table id="chans"></table>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function signalText(t){
+ if(!t||!t.busy)return '—';
+ const s=t.signal;
+ if(!s)return 'Waiting for readings…';
+ const level=v=>v?v.value.toFixed(1)+' '+v.unit:'unavailable';
+ const count=v=>v==null?'unavailable':v.toLocaleString();
+ return [s.locked==null?'Lock unavailable':s.locked?'Locked':'No lock',
+  'Strength '+level(s.strength), 'CNR '+level(s.cnr),
+  'Pre-FEC error / total bits '+count(s.preErrorBits)+' / '+count(s.preTotalBits),
+  'Post-FEC error / total bits '+count(s.postErrorBits)+' / '+count(s.postTotalBits),
+  'Error / total blocks '+count(s.errorBlocks)+' / '+count(s.totalBlocks),
+  'Sample '+new Date(s.sampledAt).toLocaleTimeString()].join(' · ');
+}
 async function status(){
  const s=await (await fetch('/api/status')).json();
  const last=s.lastStream;
@@ -464,13 +502,13 @@ async function status(){
    'PMT '+(last.pmt?'found':'missing'), last.error
   ].filter(Boolean).join(' · ');
  }
- $('#tuners').innerHTML='<tr><th>Device</th><th>Name</th><th>State</th><th>Avg input</th><th>Queue / peak</th><th>Queue disconnects</th></tr>'+(s.devices.length?s.devices.map(d=>{
+ $('#tuners').innerHTML='<tr><th>Device</th><th>Name</th><th>State</th><th>Signal</th><th>Avg input</th><th>Queue / peak</th><th>Queue disconnects</th></tr>'+(s.devices.length?s.devices.map(d=>{
   const t=s.tuners.find(t=>t.adapter==d.adapter&&t.frontend==d.frontend);
   const st=d.error?'⚠ '+d.error:t&&t.busy?t.mux.system+' '+(t.mux.frequency/1e6)+' MHz · '+t.viewers+' viewer(s)':'idle';
   const input=t&&t.busy?t.inputMbps.toFixed(2)+' Mbps':'—';
   const queue=t&&t.busy?t.queueChunks+' / '+t.peakQueueChunks+' of '+t.queueCapacity:'—';
   const disconnects=t?t.queueDisconnects:'—';
-  return '<tr><td>adapter'+d.adapter+'/frontend'+d.frontend+'</td><td>'+esc(d.name||'')+'</td><td>'+esc(st)+'</td><td>'+input+'</td><td>'+queue+'</td><td>'+disconnects+'</td></tr>'}).join(''):'<tr><td colspan=6>No tuner found. Attach the device and restart.</td></tr>');
+  return '<tr><td>adapter'+d.adapter+'/frontend'+d.frontend+'</td><td>'+esc(d.name||'')+'</td><td>'+esc(st)+'</td><td>'+esc(signalText(t))+'</td><td>'+input+'</td><td>'+queue+'</td><td>'+disconnects+'</td></tr>'}).join(''):'<tr><td colspan=7>No tuner found. Attach the device and restart.</td></tr>');
  $('#scan').disabled=s.scan.running||!s.tuners.length;
  $('#scanst').textContent=s.scan.running?'scanning… '+s.scan.progress+'% · '+s.scan.found+' found':(s.scan.error||'');
  $('#summary').textContent=s.enabled+' of '+s.channels+' channels sent to Plex · '+s.guideEvents+' guide events';
@@ -482,10 +520,10 @@ async function chans(){
   '<tr><td>'+esc(c.number)+'</td><td>'+esc(c.displayName)+(c.encrypted?' 🔒':'')+'</td><td class="mut">'+esc(c.mux.system)+' '+c.mux.frequency/1e6+'</td>'+
   '<td><input type="checkbox" data-id="'+esc(c.id)+'"'+(c.enabled?' checked':'')+'></td><td>'+
   (!c.encrypted&&c.mux.frequency?'<button type="button" data-play="/stream/'+encodeURIComponent(c.id)+'" data-name="'+esc(c.displayName)+'" data-radio="'+Boolean(c.radio)+'">Play</button> ':'')+
-  '<a href="/stream/'+encodeURIComponent(c.id)+'">stream</a></td></tr>').join('')}
+  '<button type="button" data-copy="/stream/'+encodeURIComponent(c.id)+'">Copy stream URL</button></td></tr>').join('')}
 $('#chans').addEventListener('change',e=>{const id=e.target.dataset.id;if(id)fetch('/api/channels/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})}).then(status)});
 $('#scan').onclick=async()=>{await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});poll()};
-let was=false;async function poll(){const r=await status().catch(()=>false);if(was&&!r)chans();was=r;setTimeout(poll,r?1000:5000)}
+let was=false;async function poll(){const r=await status().catch(()=>false);if(was&&!r)chans();was=r;setTimeout(poll,r?1000:2000)}
 chans();poll();
 </script>
 <!-- viewer library -->

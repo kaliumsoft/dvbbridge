@@ -22,10 +22,14 @@ make test
 make build
 ```
 
-For the web viewer, run `make viewer-assets` once before building to bundle
-mpegts.js 1.8.2 and its license. The download uses curl and tar. A binary built
+The `make build` and `make rpi1` targets bundle mpegts.js 1.8.2 and its license
+automatically, downloading missing assets with curl and tar and applying a
+small DVB Dolby audio compatibility patch with Python 3. When building with
+`go build` directly, run `make viewer-assets` first. A binary built
 with those assets serves them locally and needs no internet connection for
-playback. Without the bundle, the viewer uses the browser's native MPEG-TS
+playback. DVB AC-3/E-AC-3 tracks are recognized, but sound still requires browser
+and operating system support for the codec; the player reports unsupported audio.
+Without the bundle, the viewer uses the browser's native MPEG-TS
 support when available.
 
 ### Raspberry Pi 1
@@ -37,7 +41,10 @@ the DVB tuner driver and firmware described below.
 
 ## Run
 
-Click **Play** beside an unencrypted channel on the main screen. TV and radio
+Click **Play** beside an unencrypted channel on the main screen. While connecting
+or playing, the channel button becomes **Stop**; click it to disconnect, then
+**Play** to retry. **Copy stream URL** copies the URL directly to the clipboard.
+TV and radio
 playback depend on browser codec support. Use **Copy stream URL** to open the
 raw stream in VLC if browser playback is unavailable.
 
@@ -50,16 +57,24 @@ then log in again) and the dualHD firmware (`dvb-demod-si2168-*.fw`, shipped in
 ./dvbbridge -base-url http://192.168.1.10:5004 -data /var/lib/dvbbridge
 ```
 
-The bridge scans for channels on startup. Open `http://HOST:5004/` to follow
-progress, run another scan, or untick channels you don't want, then
+The bridge skips channel scanning on startup by default. Open `http://HOST:5004/` to
+start a scan, follow progress, or untick channels you don't want, then
 in Plex add a DVR with the address `HOST:5004` and the guide URL
 `http://HOST:5004/xmltv.xml` (XMLTV option).
 
 Flags: `-listen`, `-base-url`, `-data`, `-uhf 21-48`, `-epg-interval 4h` (0 disables
-the idle sweep), and `-ssdp=false`. Use `-scan-on-start=false` to skip the startup
+the idle sweep), and `-ssdp=false`. Use `-scan-on-start=true` to enable the startup
 scan. Scan attempts, lock outcomes and progress are logged by default. Use
 `-verbose=false` for quieter logs or `-debug` for frontend status changes and
 device opens.
+
+Serve HTTPS with `-tls-cert` and `-tls-key` (both required together); the default
+base URL then uses `https`. Protect the web UI and `/api` with HTTP Basic Auth
+using `-auth user:password`. To keep the credential out of the process list,
+set `DVBBRIDGE_AUTH=user:password` or use `-auth-file FILE` instead (`-auth`
+wins, then the environment variable, then the file). The Plex/HDHomeRun
+endpoints (`discover.json`, `lineup.json`, `/stream`, `/auto`, `device.xml`,
+`xmltv.xml`) stay open, because that protocol cannot send credentials.
 
 ## Configure multiplexes
 
@@ -99,6 +114,17 @@ The tuner table and status API show average multiplex input bitrate, current
 and peak subscriber queue usage for the active session, and queue-full
 disconnects per tuner since the bridge started.
 
+While a tuner is active, signal measurements are sampled every two seconds and
+shown in the tuner table. Each active tuner's `signal` object in `/api/status`
+contains `sampledAt`, `locked`, `strength`, `cnr`, `preErrorBits`, `preTotalBits`,
+`postErrorBits`, `postTotalBits`, `errorBlocks`, and `totalBlocks`. Unsupported or
+not-yet-ready measurements are `null`; idle tuners omit `signal`. Strength and
+CNR have a `value` and `unit`: dBm for absolute strength, dB for absolute CNR,
+or % for driver-relative readings. Relative percentages are driver-specific,
+not a universal quality score. Error counters are cumulative driver readings,
+not rates, and may reset when retuning. Watch whether errors increase during
+playback, especially when comparing reception on different multiplexes.
+
 | Method | Path | |
 |---|---|---|
 | GET | `/api/status` | devices, tuner use, scan progress, counts |
@@ -108,7 +134,8 @@ disconnects per tuner since the bridge started.
 | GET | `/stream/{id}` | live single-program TS (`id` is `onid.tsid.sid`) |
 
 State lives in `DATA/state.json` (device ID, channels) and `DATA/epg.json`.
-There is no authentication: run it on a trusted LAN only.
+The admin UI and `/api` can be protected with HTTP Basic Auth (see Run); the
+Plex/HDHomeRun and stream endpoints are always open, so run on a trusted LAN.
 
 Plex protocol behaviour is informed by the adjacent Antennas project; no
 Antennas or Tvheadend source code is copied.

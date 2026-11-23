@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -480,6 +481,42 @@ func TestDiscoverAndLineup(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/device.xml", nil))
 	if !strings.Contains(w.Body.String(), "<UDN>uuid:ABCD1234</UDN>") || !strings.Contains(w.Body.String(), "<URLBase>http://bridge:5004</URLBase>") {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestBasicAuth(t *testing.T) {
+	a := testApp(t)
+	a.authUser, a.authPass = "admin", "secret"
+	h := a.handler()
+
+	// Protected: web UI and /api require correct credentials.
+	for _, path := range []string{"/", "/api/status"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without credentials = %d, want 401", path, w.Code)
+		}
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest("GET", path, nil)
+		r.SetBasicAuth("admin", "wrong")
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with wrong password = %d, want 401", path, w.Code)
+		}
+		w = httptest.NewRecorder()
+		r = httptest.NewRequest("GET", path, nil)
+		r.SetBasicAuth("admin", "secret")
+		h.ServeHTTP(w, r)
+		if w.Code == http.StatusUnauthorized {
+			t.Fatalf("%s with correct credentials = 401, want pass", path)
+		}
+	}
+
+	// Open: Plex/HDHomeRun endpoints must not require credentials.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/discover.json", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("/discover.json = %d, want 200 (Plex must stay open)", w.Code)
 	}
 }
 
