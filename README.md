@@ -11,6 +11,7 @@ the Antennas + Tvheadend pair with one static binary and no runtime dependencies
 | Streaming | One tuner per multiplex, shared by every channel on it; each client gets a single-program TS with a rewritten PAT |
 | Guide | EIT p/f + schedule collected from every tuned multiplex, plus a background sweep on idle tuners (viewers preempt it); served as XMLTV |
 | Plex | `discover.json`, `lineup.json`, `lineup_status.json`, `lineup.post` (scan from Plex), `device.xml`, `/auto/vN`, SSDP |
+| Channel logos | Upload PNG, JPEG or GIF in the channel list; served locally and included as XMLTV channel icons |
 | Text | ISO 6937, ISO 8859-15, UTF-8 and UTF-16 DVB strings |
 
 ## Build
@@ -41,6 +42,34 @@ the DVB tuner driver and firmware described below.
 
 ## Run
 
+Use the **Logo** file picker beside a channel to upload or replace its logo (up to
+512 KiB, maximum 4096 × 4096 pixels). **Remove logo** clears it. Logos are stored
+in the data directory and survive rescans and restarts. Back up the `logos/`
+directory alongside `state.json`. The XMLTV guide includes absolute logo URLs;
+client support and refresh timing determine when they appear. Replaced image files
+are retained on disk.
+
+Click **Find missing logos** to discover logos using [iptv-org](https://github.com/iptv-org/api)
+first, then [picons](https://github.com/picons/picons) as a fallback. The country
+code defaults to the server’s `-country` setting (`ES` when omitted), and can be
+overridden for each discovery run in the web interface. For example, start with
+`./dvbbridge -country GB` to default to British channels. The country setting
+controls logo matching; use `-uhf` or `-muxes` to configure local tuning frequencies. Matching uses channel names and iptv-org aliases, ignores
+punctuation/case and separated HD/SD suffixes, and skips ambiguous iptv-org matches.
+Picons uses its global name index; check the results for stations with common names.
+Existing logos are never replaced. Remove a logo first to discover a replacement.
+Downloads require Internet access; discovery runs only when requested and is limited
+to two minutes per run. The page reports saved, unmatched, skipped and failed channels,
+plus source errors. Downloaded PNG/JPEG/GIF and picons SVG logos are stored locally,
+so viewing them afterwards requires no Internet connection. Unsupported formats and
+oversized images are skipped. GitHub API rate limits may temporarily prevent the
+picons fallback. Logo provenance is saved as `logoSource` in channel state.
+
+iptv-org publishes its API under the Unlicense; picons uses GPL-3.0. These repository
+licenses do not imply ownership of broadcaster logos and trademarks. Sources:
+[iptv-org license](https://github.com/iptv-org/api/blob/master/LICENSE),
+[picons license](https://github.com/picons/picons/blob/master/LICENSE).
+
 Click **Play** beside an unencrypted channel on the main screen. While connecting
 or playing, the channel button becomes **Stop**; click it to disconnect, then
 **Play** to retry. **Copy stream URL** copies the URL directly to the clipboard.
@@ -57,12 +86,70 @@ then log in again) and the dualHD firmware (`dvb-demod-si2168-*.fw`, shipped in
 ./dvbbridge -base-url http://192.168.1.10:5004 -data /var/lib/dvbbridge
 ```
 
+The app automatically loads `dvbbridge.cfg` from its working directory when the
+file exists. Copy [examples/dvbbridge.cfg](examples/dvbbridge.cfg) to get started:
+
+```sh
+cp examples/dvbbridge.cfg dvbbridge.cfg
+./dvbbridge
+```
+
+Use the same parameter names as the flags, without a leading dash:
+
+```ini
+root-dir = .
+country = ES
+listen = :5004
+data = ./data
+uhf = 21-48
+epg-interval = 4h
+ssdp = true
+scan-on-start = false
+```
+
+All startup parameters can be set in the file. Unspecified settings retain their
+built-in defaults, including country `ES`. Explicit command-line options override
+the corresponding file settings. Select another file with
+`./dvbbridge -config /etc/dvbbridge/dvbbridge.cfg`, or disable file loading with
+`-config=`. An explicitly selected file must exist.
+
+The format is `key = value`, one setting per line, with optional double-quoted
+values. Blank lines and lines beginning with `#` or `;` are ignored; comments must
+be on their own lines. Booleans use `true` or `false`, durations use values such as
+`4h` or `30m`. Unknown settings,
+duplicates, malformed entries and invalid parameter types stop startup with a
+file and line number. Config files cannot include another `config` setting.
+Set `root-dir` to the base directory for all relative `data`, `muxes`, `auth-file`,
+`tls-cert` and `tls-key` paths, including paths supplied on the command line.
+Absolute paths are used as written. State, guide data and logos remain under
+`data`. The root defaults to `.`; a relative root is resolved against the process
+working directory. For example:
+
+```ini
+root-dir = /srv/dvbbridge
+data = data
+muxes = muxes.json
+auth-file = secrets/auth
+tls-cert = tls/cert.pem
+tls-key = tls/key.pem
+```
+
+Here, `data` resolves to `/srv/dvbbridge/data`, and `muxes` to
+`/srv/dvbbridge/muxes.json`. The config file is located before its contents are
+read: `./dvbbridge -root-dir /srv/dvbbridge` automatically looks for
+`/srv/dvbbridge/dvbbridge.cfg`. A relative `-config` path uses that CLI root;
+an absolute `-config` path is used as written. Setting `root-dir` inside a config
+file changes runtime paths without relocating the config file itself.
+
+The local `dvbbridge.cfg` is ignored by Git. If it contains an `auth` password,
+restrict its permissions with `chmod 600 dvbbridge.cfg`.
+
 The bridge skips channel scanning on startup by default. Open `http://HOST:5004/` to
 start a scan, follow progress, or untick channels you don't want, then
 in Plex add a DVR with the address `HOST:5004` and the guide URL
 `http://HOST:5004/xmltv.xml` (XMLTV option).
 
-Flags: `-listen`, `-base-url`, `-data`, `-uhf 21-48`, `-epg-interval 4h` (0 disables
+Flags: `-country ES`, `-listen`, `-base-url`, `-data`, `-uhf 21-48`, `-epg-interval 4h` (0 disables
 the idle sweep), and `-ssdp=false`. Use `-scan-on-start=true` to enable the startup
 scan. Scan attempts, lock outcomes and progress are logged by default. Use
 `-verbose=false` for quieter logs or `-debug` for frontend status changes and
@@ -71,8 +158,9 @@ device opens.
 Serve HTTPS with `-tls-cert` and `-tls-key` (both required together); the default
 base URL then uses `https`. Protect the web UI and `/api` with HTTP Basic Auth
 using `-auth user:password`. To keep the credential out of the process list,
-set `DVBBRIDGE_AUTH=user:password` or use `-auth-file FILE` instead (`-auth`
-wins, then the environment variable, then the file). The Plex/HDHomeRun
+set `DVBBRIDGE_AUTH=user:password` or use `-auth-file FILE` instead (`auth`
+from the command line or configuration wins, then the environment variable, then
+the credential file). The Plex/HDHomeRun
 endpoints (`discover.json`, `lineup.json`, `/stream`, `/auto`, `device.xml`,
 `xmltv.xml`) stay open, because that protocol cannot send credentials.
 

@@ -39,9 +39,10 @@ func requireJSON(w http.ResponseWriter, r *http.Request) bool {
 
 func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
+	a.logoRoutes(mux)
 	assets := http.FileServerFS(viewerAssets)
 	mux.Handle("GET /web/viewer.js", assets)
-	page := indexHTML
+	page := strings.Replace(indexHTML, "{{country}}", a.defaultCountry(), 1)
 	if file, err := viewerAssets.Open("web/mpegts.js"); err == nil {
 		file.Close()
 		page = strings.Replace(page, "<!-- viewer library -->", `<script src="/web/mpegts.js"></script>`, 1)
@@ -384,7 +385,11 @@ func (a *App) xmltv(w http.ResponseWriter, r *http.Request) {
 		Lang  string `xml:"lang,attr,omitempty"`
 		Value string `xml:",chardata"`
 	}
+	type icon struct {
+		Src string `xml:"src,attr"`
+	}
 	type channel struct {
+		Icon  *icon    `xml:"icon,omitempty"`
 		ID    string   `xml:"id,attr"`
 		Names []string `xml:"display-name"`
 		LCN   string   `xml:"lcn,omitempty"`
@@ -410,7 +415,11 @@ func (a *App) xmltv(w http.ResponseWriter, r *http.Request) {
 		if !c.Enabled {
 			continue
 		}
-		g.Channels = append(g.Channels, channel{ID: c.ID, Names: []string{channelDisplayName(c), c.Number}, LCN: c.Number})
+		row := channel{ID: c.ID, Names: []string{channelDisplayName(c), c.Number}, LCN: c.Number}
+		if c.Logo != "" {
+			row.Icon = &icon{Src: a.base + c.Logo}
+		}
+		g.Channels = append(g.Channels, row)
 		for _, ev := range a.epg.Events(c.ID) {
 			lang := iso639to1(ev.Lang)
 			p := programme{Start: ev.Start.Format(xmltvTime), Stop: ev.Stop.Format(xmltvTime), Channel: c.ID, Title: text{lang, ev.Title}}
@@ -456,6 +465,7 @@ h1{margin:0}h2{margin-top:2rem;font-size:1.1rem}.mut{color:var(--mut)}a{color:va
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid var(--line)}
 button{font:inherit;padding:.4rem .9rem;border-radius:6px;border:1px solid var(--line);background:var(--acc);color:#fff;cursor:pointer}
 button:disabled{opacity:.5}
+.channel-logo{width:48px;height:32px;object-fit:contain;vertical-align:middle;margin-right:8px}
 #viewer video{width:100%;max-height:55vh;background:#000}
 #viewer audio{width:100%}
 </style>
@@ -474,6 +484,9 @@ button:disabled{opacity:.5}
  <button type="button" id="viewer-copy">Copy stream URL</button>
  <a target="_blank" rel="noopener">Raw stream</a>
 </section>
+<p class="mut">Upload channel logos as PNG, JPEG or GIF (up to 512 KiB). Logos are included in the XMLTV guide.</p>
+<p><label>Logo country <input id="logo-country" value="{{country}}" maxlength="2" size="2" aria-label="Two-letter country code for logo matching"></label> <button id="find-logos" type="button">Find missing logos</button></p>
+<p id="logo-status" role="status"></p><ul id="logo-results"></ul>
 <table id="chans"></table>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -517,11 +530,41 @@ async function chans(){
  const c=await (await fetch('/api/channels')).json();
  c.sort((a,b)=>Number(a.radio)-Number(b.radio));
  $('#chans').innerHTML='<tr><th>#</th><th>Name</th><th>Multiplex</th><th>Plex</th><th></th></tr>'+c.map(c=>
-  '<tr><td>'+esc(c.number)+'</td><td>'+esc(c.displayName)+(c.encrypted?' 🔒':'')+'</td><td class="mut">'+esc(c.mux.system)+' '+c.mux.frequency/1e6+'</td>'+
+  '<tr><td>'+esc(c.number)+'</td><td>'+(c.logo?'<img class="channel-logo" alt="" src="'+esc(c.logo)+'">':'')+esc(c.displayName)+(c.encrypted?' 🔒':'')+'</td><td class="mut">'+esc(c.mux.system)+' '+c.mux.frequency/1e6+'</td>'+
   '<td><input type="checkbox" data-id="'+esc(c.id)+'"'+(c.enabled?' checked':'')+'></td><td>'+
   (!c.encrypted&&c.mux.frequency?'<button type="button" data-play="/stream/'+encodeURIComponent(c.id)+'" data-name="'+esc(c.displayName)+'" data-radio="'+Boolean(c.radio)+'">Play</button> ':'')+
+  '<label>Logo <input type="file" accept="image/png,image/jpeg,image/gif" data-logo="'+esc(c.id)+'" aria-label="Upload logo for '+esc(c.displayName)+'"></label> '+
+  (c.logo?'<button type="button" data-remove-logo="'+esc(c.id)+'">Remove logo</button> ':'')+
   '<button type="button" data-copy="/stream/'+encodeURIComponent(c.id)+'">Copy stream URL</button></td></tr>').join('')}
 $('#chans').addEventListener('change',e=>{const id=e.target.dataset.id;if(id)fetch('/api/channels/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})}).then(status)});
+async function updateLogo(id,file){
+ const status=$('#logo-status');status.textContent='Saving logo…';
+ try{
+  if(file&&file.size>524288)throw new Error('Logo must be at most 512 KiB.');
+  const response=await fetch('/api/channels/'+encodeURIComponent(id)+'/logo',{method:file?'PUT':'DELETE',headers:{'Content-Type':file?file.type:'application/json'},body:file||'{}'});
+  if(!response.ok)throw new Error(await response.text());
+  await chans();status.textContent=file?'Logo saved.':'Logo removed.';
+ }catch(error){status.textContent=error.message}
+}
+$('#chans').addEventListener('change',e=>{if(e.target.dataset.logo&&e.target.files[0])updateLogo(e.target.dataset.logo,e.target.files[0])});
+$('#chans').addEventListener('click',e=>{if(e.target.dataset.removeLogo)updateLogo(e.target.dataset.removeLogo)});
+$('#find-logos').onclick=async()=>{
+ const button=$('#find-logos'),status=$('#logo-status');button.disabled=true;
+ status.textContent='Finding logos using iptv-org, then picons… This can take up to two minutes.';
+ $('#logo-results').replaceChildren();
+ try{
+  const response=await fetch('/api/logos/discover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({country:$('#logo-country').value})});
+  if(!response.ok)throw new Error(await response.text());
+  const report=await response.json();
+  await chans();
+  const saved=report.results.filter(r=>r.status==='saved');
+  status.textContent=saved.length+' logos saved ('+saved.filter(r=>r.source==='iptv-org').length+' iptv-org, '+saved.filter(r=>r.source==='picons').length+' picons). Existing logos were preserved.';
+  for(const result of report.results){
+   const li=document.createElement('li');li.textContent=result.name+': '+result.status+(result.source?' ('+result.source+')':'')+(result.detail?' — '+result.detail:'');$('#logo-results').append(li);
+  }
+  for(const warning of report.warnings){const li=document.createElement('li');li.textContent=warning;$('#logo-results').append(li)}
+ }catch(error){status.textContent=error.message}finally{button.disabled=false}
+};
 $('#scan').onclick=async()=>{await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});poll()};
 let was=false;async function poll(){const r=await status().catch(()=>false);if(was&&!r)chans();was=r;setTimeout(poll,r?1000:2000)}
 chans();poll();

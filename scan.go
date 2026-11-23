@@ -20,7 +20,9 @@ import (
 )
 
 type Channel struct {
-	ID          string `json:"id"` // onid.tsid.sid
+	LogoSource  string `json:"logoSource,omitempty"`
+	Logo        string `json:"logo,omitempty"` // locally served uploaded image
+	ID          string `json:"id"`             // onid.tsid.sid
 	Number      string `json:"number"`
 	Name        string `json:"name"`
 	Provider    string `json:"provider,omitempty"`
@@ -394,6 +396,8 @@ func mergeChannels(old, found []Channel, lcns map[[3]uint16]uint16) []Channel {
 		c.LCN = lcns[[3]uint16{onid, tsid, sid}]
 		if p, ok := prev[c.ID]; ok {
 			c.Enabled = p.Enabled
+			c.Logo = p.Logo
+			c.LogoSource = p.LogoSource
 		}
 		out = append(out, c)
 	}

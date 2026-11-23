@@ -34,10 +34,12 @@ type State struct {
 }
 
 type App struct {
+	logoDiscovery   sync.Mutex
 	mu              sync.RWMutex
 	state           State
 	base            string
 	dataDir         string
+	country         string
 	devices         []Device
 	pool            *Pool
 	epg             *EPG
@@ -125,7 +127,29 @@ func parseRange(s string) (from, to int, err error) {
 	return from, to, nil
 }
 
+// normalizeCountry provides one default for startup and per-request overrides.
+func normalizeCountry(value string) (string, error) {
+	country := strings.ToUpper(strings.TrimSpace(value))
+	if country == "" {
+		country = "ES"
+	}
+	if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' {
+		return "", fmt.Errorf("country must be a two-letter code")
+	}
+	return country, nil
+}
+
+func (a *App) defaultCountry() string {
+	if a.country == "" {
+		return "ES"
+	}
+	return a.country
+}
+
 func main() {
+	flag.String("root-dir", ".", "base directory for relative data, mux, auth and TLS paths")
+	flag.String("config", "dvbbridge.cfg", "configuration file (loaded automatically if present; empty disables)")
+	country := flag.String("country", "ES", "two-letter country code for channel logo matching")
 	listen := flag.String("listen", ":5004", "HTTP listen address")
 	base := flag.String("base-url", "", "URL Plex uses to reach this host (default: first LAN address)")
 	data := flag.String("data", "./data", "directory for state.json and epg.json")
@@ -142,6 +166,12 @@ func main() {
 	tlsCert := flag.String("tls-cert", "", "TLS certificate file (serves HTTPS; requires -tls-key)")
 	tlsKey := flag.String("tls-key", "", "TLS private key file (requires -tls-cert)")
 	flag.Parse()
+	if err := loadStartupConfig(flag.CommandLine); err != nil {
+		log.Fatal(err)
+	}
+	if err := resolveStartupPaths(flag.CommandLine); err != nil {
+		log.Fatal(err)
+	}
 	if *exportMuxes {
 		if err := exportSavedMuxes(filepath.Join(*data, "state.json"), os.Stdout); err != nil {
 			log.Fatal(err)
@@ -174,10 +204,14 @@ func main() {
 	if u, err := url.Parse(*base); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		log.Fatal("invalid -base-url")
 	}
-	a := &App{base: strings.TrimRight(*base, "/"), dataDir: *data, epg: NewEPG()}
+	countryCode, err := normalizeCountry(*country)
+	if err != nil {
+		log.Fatalf("-country: %v", err)
+	}
+	a := &App{country: countryCode, base: strings.TrimRight(*base, "/"), dataDir: *data, epg: NewEPG()}
 	authPair := *auth
 	switch {
-	case authPair != "": // -auth wins
+	case authPair != "": // auth from CLI or config wins
 	case os.Getenv("DVBBRIDGE_AUTH") != "":
 		authPair = os.Getenv("DVBBRIDGE_AUTH")
 	case *authFile != "":
