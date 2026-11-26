@@ -32,6 +32,7 @@ const (
 	dtvModulation       = 4
 	dtvBandwidthHz      = 5
 	dtvInversion        = 6
+	dtvInnerFEC         = 9
 	dtvDeliverySystem   = 17
 	dtvCodeRateHP       = 36
 	dtvCodeRateLP       = 37
@@ -103,10 +104,37 @@ func ioctl(f *os.File, req uintptr, arg unsafe.Pointer, val uintptr) error {
 
 // Mux identifies one terrestrial multiplex (a tunable frequency).
 type Mux struct {
-	Frequency uint32 `json:"frequency"`     // Hz
-	System    string `json:"system"`        // "DVB-T" or "DVB-T2"
-	Bandwidth uint32 `json:"bandwidth"`     // Hz
-	PLP       *uint8 `json:"plp,omitempty"` // DVB-T2 physical layer pipe
+	Modulation string `json:"modulation,omitempty"` // AUTO, QPSK, 16QAM, 64QAM, 256QAM
+	FEC        string `json:"fec,omitempty"`        // AUTO or code rate, e.g. 2/3
+	Frequency  uint32 `json:"frequency"`            // Hz
+	System     string `json:"system"`               // "DVB-T" or "DVB-T2"
+	Bandwidth  uint32 `json:"bandwidth"`            // Hz
+	PLP        *uint8 `json:"plp,omitempty"`        // DVB-T2 physical layer pipe
+}
+
+// Values from linux/dvb/frontend.h. Empty fields retain automatic detection.
+var muxModulations = map[string]uint32{"": qamAuto, "AUTO": qamAuto, "QPSK": 0, "16QAM": 1, "64QAM": 3, "256QAM": 5}
+var muxFECs = map[string]uint32{"": fecAuto, "AUTO": fecAuto, "1/2": 1, "2/3": 2, "3/4": 3, "4/5": 4, "5/6": 5, "7/8": 7, "3/5": 10}
+
+func (m Mux) tuningCodes() (uint32, uint32, error) {
+	modulation, ok := muxModulations[m.Modulation]
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid modulation %q", m.Modulation)
+	}
+	if m.System == "DVB-T" && m.Modulation == "256QAM" {
+		return 0, 0, fmt.Errorf("256QAM requires DVB-T2")
+	}
+	fec, ok := muxFECs[m.FEC]
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid FEC %q", m.FEC)
+	}
+	if m.System == "DVB-T" && (m.FEC == "3/5" || m.FEC == "4/5") {
+		return 0, 0, fmt.Errorf("FEC %s requires DVB-T2", m.FEC)
+	}
+	if m.System == "DVB-T2" && m.FEC == "7/8" {
+		return 0, 0, fmt.Errorf("FEC 7/8 requires DVB-T")
+	}
+	return modulation, fec, nil
 }
 
 func (m Mux) bandwidth() uint32 {
@@ -208,9 +236,25 @@ func (fe *frontend) setProps(kv ...[2]uint32) error {
 }
 
 func (fe *frontend) Tune(m Mux) error {
+	props, err := m.tuneProperties()
+	if err != nil {
+		return err
+	}
 	if err := fe.setProps([2]uint32{dtvClear, 0}); err != nil {
 		return fmt.Errorf("DTV_CLEAR: %w", err)
 	}
+	if err := fe.setProps(props...); err != nil {
+		return fmt.Errorf("tune %s: %w", m, err)
+	}
+	return nil
+}
+
+func (m Mux) tuneProperties() ([][2]uint32, error) {
+	modulation, fec, err := m.tuningCodes()
+	if err != nil {
+		return nil, err
+	}
+
 	sys := uint32(sysDVBT)
 	if m.System == "DVB-T2" {
 		sys = sysDVBT2
@@ -220,21 +264,18 @@ func (fe *frontend) Tune(m Mux) error {
 		{dtvFrequency, m.Frequency},
 		{dtvBandwidthHz, m.bandwidth()},
 		{dtvInversion, inversionAuto},
-		{dtvModulation, qamAuto},
-		{dtvCodeRateHP, fecAuto},
+		{dtvModulation, modulation},
+		{dtvCodeRateHP, fec},
 		{dtvCodeRateLP, fecAuto},
 		{dtvTransmissionMode, transmissionModeAuto},
 		{dtvGuardInterval, guardIntervalAuto},
 		{dtvHierarchy, hierarchyAuto},
 	}
 	if sys == sysDVBT2 {
-		props = append(props, [2]uint32{dtvStreamID, m.streamID()})
+		props = append(props, [2]uint32{dtvInnerFEC, fec}, [2]uint32{dtvStreamID, m.streamID()})
 	}
 	props = append(props, [2]uint32{dtvTune, 0})
-	if err := fe.setProps(props...); err != nil {
-		return fmt.Errorf("tune %s: %w", m, err)
-	}
-	return nil
+	return props, nil
 }
 
 func (fe *frontend) Status() (uint32, error) {

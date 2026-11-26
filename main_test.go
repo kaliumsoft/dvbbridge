@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -220,13 +221,42 @@ func TestMergeChannelsNumbering(t *testing.T) {
 	lcns := map[[3]uint16]uint16{{1, 2, 3}: 1, {1, 2, 4}: 1}
 	old := []Channel{{ID: "1.2.5", Enabled: false}}
 	got := mergeChannels(old, found, lcns)
-	if len(got) != 4 || got[0].Number != "500" || got[1].Number != "501" ||
-		got[2].Number != "600" || got[3].Number != "502" {
+	if len(got) != 4 || got[0].Number != "1000" || got[1].Number != "1001" ||
+		got[2].Number != "1002" || got[3].Number != "2000" {
 		t.Fatalf("%+v", got)
 	}
-	if got[3].Enabled {
+	if got[0].ID != "1.2.5" || got[0].Enabled { // the one the user disabled
 		t.Fatal("user's disabled choice was not kept")
 	}
+}
+
+func TestMergeChannelsKeepsMissing(t *testing.T) {
+	m := Mux{Frequency: 570_000_000, System: "DVB-T"}
+	old := []Channel{
+		{ID: "1.2.3", Name: "Gone", Number: "1000", ServiceType: 0x01, Mux: m, Enabled: true},
+		{ID: "1.2.4", Name: "Stays", Number: "1001", ServiceType: 0x01, Mux: m, Enabled: true},
+	}
+	found := []Channel{{ID: "1.2.4", Name: "Stays", ServiceType: 0x01, Mux: m, Enabled: true}}
+	got := mergeChannels(old, found, nil)
+	gone, ok := channelByID(got, "1.2.3")
+	if len(got) != 2 || !ok || !gone.Missing || gone.Number != "1000" {
+		t.Fatalf("missing channel not kept: %+v", got)
+	}
+	// A new channel takes the next free slot; existing numbers stay put.
+	found = append(found, Channel{ID: "1.2.9", Name: "New", ServiceType: 0x01, Mux: m, Enabled: true})
+	got = mergeChannels(got, found, nil)
+	if nw, ok := channelByID(got, "1.2.9"); !ok || nw.Number != "1002" {
+		t.Fatalf("new channel not slotted into a free number: %+v", got)
+	}
+}
+
+func channelByID(channels []Channel, id string) (Channel, bool) {
+	for _, c := range channels {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Channel{}, false
 }
 
 // --- tuner pool with a fake tuner ---
@@ -444,6 +474,27 @@ func testApp(t *testing.T) *App {
 		state: State{DeviceID: "ABCD1234"}}
 }
 
+func TestDefaultEncoder(t *testing.T) {
+	// Pi gets the hardware encoder; everything else software x264.
+	want := "libx264"
+	if runtime.GOARCH == "arm" || runtime.GOARCH == "arm64" {
+		want = "h264_v4l2m2m"
+	}
+	if got := defaultEncoder(); got != want {
+		t.Fatalf("defaultEncoder() = %q, want %q", got, want)
+	}
+}
+
+func TestTranscodeWithoutFFmpeg(t *testing.T) {
+	a := testApp(t) // ffmpegPath left empty
+	a.state.Channels = []Channel{{ID: "1.2.3", Number: "1", Name: "La 1", Enabled: true, Mux: Mux{Frequency: 1}}}
+	w := httptest.NewRecorder()
+	a.handler().ServeHTTP(w, httptest.NewRequest("GET", "/stream/1.2.3?transcode=1", nil))
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("transcode without ffmpeg: got %d, want 501", w.Code)
+	}
+}
+
 func TestDiscoverAndLineup(t *testing.T) {
 	a := testApp(t)
 	a.state.Channels = []Channel{
@@ -466,6 +517,14 @@ func TestDiscoverAndLineup(t *testing.T) {
 	if len(l) != 2 || l[0]["URL"] != "http://bridge:5004/stream/1.2.3" || l[0]["HD"] != float64(1) ||
 		l[1]["GuideName"] != "R: Station" {
 		t.Fatal(l)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/playlist.m3u", nil))
+	want := "#EXTM3U url-tvg=\"http://bridge:5004/xmltv.xml\"\n" +
+		"#EXTINF:-1 tvg-id=\"1.2.3\" tvg-chno=\"1\" tvg-name=\"La 1\",La 1\nhttp://bridge:5004/stream/1.2.3\n" +
+		"#EXTINF:-1 tvg-id=\"1.2.5\" tvg-chno=\"600\" tvg-name=\"R: Station\",R: Station\nhttp://bridge:5004/stream/1.2.5\n"
+	if w.Body.String() != want {
+		t.Fatalf("playlist:\n%s", w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("POST", "/lineup.post?scan=abort", nil))

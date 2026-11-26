@@ -33,7 +33,7 @@
   status.textContent = message;
  }
 
- function play(button) {
+ function play(button, transcode) {
   selected = button;
   finish('');
   audioInfo.textContent = '';
@@ -53,6 +53,8 @@
 
   const events = new AbortController();
   const session = {media, events, button};
+  // Raw TS for the VLC link; ?transcode=1 re-encodes to H.264/AAC for the browser.
+  const src = transcode ? link.href + '?transcode=1' : link.href;
   active = session;
   retry.disabled = true;
   button.textContent = 'Stop';
@@ -74,7 +76,7 @@
   listen('error', () => fail('The browser could not play this stream.'));
   try {
    if (useMSE) {
-    const source = {type: 'mpegts', isLive: true, url: link.href};
+    const source = {type: 'mpegts', isLive: true, url: src};
     if (radio) source.hasVideo = false;
     const player = session.player = ts.createPlayer(source, {
      lazyLoad: false, autoCleanupSourceBuffer: true,
@@ -93,13 +95,21 @@
      }
     });
     player.on(ts.Events.ERROR, (type, detail, info) => {
+     if (active !== session) return;
+     // The browser cannot decode this codec (MPEG-2/HEVC/AC-3); retry once asking
+     // the server to transcode to H.264/AAC. If that also fails (e.g. no ffmpeg), give up.
+     if (!transcode && detail === ts.ErrorDetails.MEDIA_MSE_ERROR) {
+      status.textContent = 'Switching to server transcoding…';
+      play(button, true);
+      return;
+     }
      const code = info?.code;
      fail(code === 503 ? 'The tuner or signal is unavailable.' : 'Playback failed (' + detail + ').');
     });
     player.attachMediaElement(media);
     player.load();
    } else {
-    media.src = link.href;
+    media.src = src;
    }
    media.play().catch(error => {
     if (active !== session) return;

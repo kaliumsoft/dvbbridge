@@ -29,6 +29,7 @@ type Channel struct {
 	ServiceType uint8  `json:"serviceType"`
 	Encrypted   bool   `json:"encrypted,omitempty"`
 	Enabled     bool   `json:"enabled"`
+	Missing     bool   `json:"missing,omitempty"` // in the lineup but not seen in the last scan
 	SID         uint16 `json:"sid"`
 	LCN         uint16 `json:"lcn,omitempty"`
 	Mux         Mux    `json:"mux"`
@@ -80,6 +81,9 @@ func normalizeMuxes(muxes []Mux) ([]Mux, error) {
 		}
 		if m.System == "DVB-T" && m.PLP != nil {
 			return nil, fmt.Errorf("entry %d: PLP requires DVB-T2", i+1)
+		}
+		if _, _, err := m.tuningCodes(); err != nil {
+			return nil, fmt.Errorf("entry %d: %w", i+1, err)
 		}
 		switch m.bandwidth() {
 		case 5_000_000, 6_000_000, 7_000_000, 8_000_000:
@@ -155,6 +159,9 @@ type ScanStatus struct {
 	Running  bool   `json:"running"`
 	Progress int    `json:"progress"` // percent
 	Found    int    `json:"found"`
+	Added    int    `json:"added"`   // new channels from the last scan
+	Missing  int    `json:"missing"` // channels kept but no longer broadcast
+	Total    int    `json:"total"`   // channels in the lineup after the last scan
 	Error    string `json:"error,omitempty"`
 }
 
@@ -267,37 +274,58 @@ func (a *App) runScan(ctx context.Context) {
 		log.Printf("saving channel scan results: %v", err)
 		return
 	}
-	a.scan.Found = len(a.state.Channels)
-	log.Printf("scan finished: %d services", len(a.state.Channels))
+	old := make(map[string]bool, len(previous))
+	for _, c := range previous {
+		old[c.ID] = true
+	}
+	for _, c := range a.state.Channels {
+		if !old[c.ID] {
+			a.scan.Added++
+		}
+		if c.Missing {
+			a.scan.Missing++
+		}
+	}
+	a.scan.Total = len(a.state.Channels)
+	a.scan.Found = a.scan.Total
+	log.Printf("scan finished: %d channels (%d new, %d missing)", a.scan.Total, a.scan.Added, a.scan.Missing)
 }
 
 func (a *App) scanMuxes(ctx context.Context, muxes []Mux) ([]Channel, map[[3]uint16]uint16, error) {
+nextMux:
 	for _, m := range muxes {
 		diagnostics.Info("scanning multiplex", "mux", m.String(), "bandwidth_hz", m.bandwidth())
-		var sub *Sub
-		var err error
 		for {
-			sub, err = a.pool.Acquire(ctx, m, false, 2500*time.Millisecond)
-			if !errors.Is(err, ErrNoTuner) {
-				break
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
 			}
-			select { // every tuner is in use by viewers; wait for one
+			sub, err := a.pool.Acquire(ctx, m, true, 2500*time.Millisecond)
+			if errors.Is(err, errNoLock) {
+				diagnostics.Info("no signal lock", "mux", m.String())
+				continue nextMux
+			}
+			if err != nil && !errors.Is(err, ErrNoTuner) {
+				return nil, nil, fmt.Errorf("%s: %w", m, err)
+			}
+			if err == nil {
+				chans, lcns := collectServices(ctx, sub.C, m, 10*time.Second)
+				interrupted := sub.sess.ctx.Err() != nil
+				a.pool.Release(sub)
+				if ctx.Err() != nil {
+					return nil, nil, ctx.Err()
+				}
+				if !interrupted {
+					log.Printf("scan %s: %d services", m, len(chans))
+					return chans, lcns, nil
+				}
+			}
+			// Wait for a spare tuner, or retry a scan interrupted by playback.
+			select {
 			case <-ctx.Done():
 				return nil, nil, ctx.Err()
 			case <-time.After(time.Second):
 			}
 		}
-		if errors.Is(err, errNoLock) {
-			diagnostics.Info("no signal lock", "mux", m.String())
-			continue
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", m, err)
-		}
-		chans, lcns := collectServices(ctx, sub.C, m, 10*time.Second)
-		a.pool.Release(sub)
-		log.Printf("scan %s: %d services", m, len(chans))
-		return chans, lcns, nil
 	}
 	return nil, nil, nil
 }
@@ -377,32 +405,25 @@ loop:
 	return out, lcns
 }
 
-// mergeChannels orders the scan result by LCN and keeps each existing
-// channel's enabled choice.
+// mergeChannels keeps every existing channel — one absent from this scan is
+// flagged Missing, never dropped — refreshes those still broadcast (keeping the
+// user's enable choice, logo and number), and slots newly found channels into
+// the lowest free numbers in broadcast order.
 func mergeChannels(old, found []Channel, lcns map[[3]uint16]uint16) []Channel {
-	prev := map[string]Channel{}
-	for _, c := range old {
-		prev[c.ID] = c
-	}
-	seen := map[string]bool{}
-	var out []Channel
+	foundByID := map[string]Channel{}
+	var fresh []Channel // deduped scan result, LCN-ordered, for assigning new numbers
 	for _, c := range found {
-		if seen[c.ID] { // same service received from two transmitters
+		if _, ok := foundByID[c.ID]; ok { // same service received from two transmitters
 			continue
 		}
-		seen[c.ID] = true
 		var onid, tsid, sid uint16
 		fmt.Sscanf(c.ID, "%d.%d.%d", &onid, &tsid, &sid)
 		c.LCN = lcns[[3]uint16{onid, tsid, sid}]
-		if p, ok := prev[c.ID]; ok {
-			c.Enabled = p.Enabled
-			c.Logo = p.Logo
-			c.LogoSource = p.LogoSource
-		}
-		out = append(out, c)
+		foundByID[c.ID] = c
+		fresh = append(fresh, c)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
+	sort.SliceStable(fresh, func(i, j int) bool {
+		a, b := fresh[i], fresh[j]
 		if (a.LCN == 0) != (b.LCN == 0) {
 			return a.LCN != 0
 		}
@@ -411,31 +432,81 @@ func mergeChannels(old, found []Channel, lcns map[[3]uint16]uint16) []Channel {
 		}
 		return a.Name < b.Name
 	})
-	renumberChannels(out)
+
+	seen := map[string]bool{}
+	var out []Channel
+	for _, c := range old {
+		seen[c.ID] = true
+		if f, ok := foundByID[c.ID]; ok {
+			f.Number, f.Enabled = c.Number, c.Enabled
+			f.Logo, f.LogoSource = c.Logo, c.LogoSource
+			f.Missing = false
+			out = append(out, f)
+		} else {
+			c.Missing = true
+			out = append(out, c)
+		}
+	}
+	for _, c := range fresh {
+		if !seen[c.ID] {
+			out = append(out, c)
+		}
+	}
+	assignNumbers(out)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if ra, rb := isRadio(a.ServiceType), isRadio(b.ServiceType); ra != rb {
+			return !ra
+		}
+		na, _ := strconv.Atoi(a.Number)
+		nb, _ := strconv.Atoi(b.Number)
+		return na < nb
+	})
 	return out
 }
 
-func renumberChannels(channels []Channel) bool {
-	tv, radio := 500, 600
+const (
+	tvBase    = 1000
+	radioBase = 2000
+)
+
+// assignNumbers gives a stable number to any channel lacking a valid one,
+// filling the lowest free slot: TV from 1000, radio from 2000. In-range numbers
+// are kept, so a rescan slots new channels into gaps without reshuffling the
+// lineup, and pre-1000 numbers from the old scheme migrate on first use.
+func assignNumbers(channels []Channel) bool {
+	inRange := func(c *Channel) (int, bool) {
+		n, err := strconv.Atoi(c.Number)
+		if err != nil {
+			return 0, false
+		}
+		if isRadio(c.ServiceType) {
+			return n, n >= radioBase
+		}
+		return n, n >= tvBase && n < radioBase
+	}
+	used := map[int]bool{}
+	for i := range channels {
+		if n, ok := inRange(&channels[i]); ok {
+			used[n] = true
+		}
+	}
 	changed := false
 	for i := range channels {
 		c := &channels[i]
-		var number string
-		switch {
-		case isRadio(c.ServiceType):
-			number = strconv.Itoa(radio)
-			radio++
-		default:
-			if tv < 600 {
-				number = strconv.Itoa(tv)
-			} else {
-				// Keep TV overflow below the radio range.
-				number = "599." + strconv.Itoa(tv-599)
-			}
-			tv++
+		if _, ok := inRange(c); ok {
+			continue
 		}
-		if c.Number != number {
-			c.Number = number
+		n := tvBase
+		if isRadio(c.ServiceType) {
+			n = radioBase
+		}
+		for used[n] {
+			n++
+		}
+		used[n] = true
+		if num := strconv.Itoa(n); c.Number != num {
+			c.Number = num
 			changed = true
 		}
 	}

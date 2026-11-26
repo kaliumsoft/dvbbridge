@@ -17,8 +17,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,6 +53,17 @@ type App struct {
 	configuredMuxes []Mux
 	authUser        string
 	authPass        string
+	ffmpegPath      string // "" when ffmpeg is not installed; disables transcode
+	encoder         string // ffmpeg video encoder for ?transcode=1
+}
+
+// defaultEncoder picks the Raspberry Pi hardware H.264 encoder on ARM and
+// software x264 elsewhere; override with -transcode-encoder.
+func defaultEncoder() string {
+	if runtime.GOARCH == "arm" || runtime.GOARCH == "arm64" {
+		return "h264_v4l2m2m"
+	}
+	return "libx264"
 }
 
 func writeFileAtomic(path string, v any) error {
@@ -165,6 +178,7 @@ func main() {
 	authFile := flag.String("auth-file", "", "file holding the HTTP Basic Auth user:password (keeps it out of the process list)")
 	tlsCert := flag.String("tls-cert", "", "TLS certificate file (serves HTTPS; requires -tls-key)")
 	tlsKey := flag.String("tls-key", "", "TLS private key file (requires -tls-cert)")
+	encoder := flag.String("transcode-encoder", defaultEncoder(), "ffmpeg video encoder for ?transcode=1 (e.g. libx264, h264_v4l2m2m)")
 	flag.Parse()
 	if err := loadStartupConfig(flag.CommandLine); err != nil {
 		log.Fatal(err)
@@ -208,7 +222,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("-country: %v", err)
 	}
-	a := &App{country: countryCode, base: strings.TrimRight(*base, "/"), dataDir: *data, epg: NewEPG()}
+	a := &App{country: countryCode, base: strings.TrimRight(*base, "/"), dataDir: *data, epg: NewEPG(), encoder: *encoder}
+	if path, err := exec.LookPath("ffmpeg"); err == nil {
+		a.ffmpegPath = path
+	} else {
+		log.Printf("ffmpeg not found; ?transcode=1 will return 501")
+	}
 	authPair := *auth
 	switch {
 	case authPair != "": // auth from CLI or config wins
@@ -239,7 +258,7 @@ func main() {
 	if err := readJSON(filepath.Join(*data, "state.json"), &a.state); err != nil {
 		log.Fatalf("state.json: %v", err)
 	}
-	stateChanged := renumberChannels(a.state.Channels)
+	stateChanged := assignNumbers(a.state.Channels)
 	if a.state.DeviceID == "" {
 		b := make([]byte, 4)
 		rand.Read(b)

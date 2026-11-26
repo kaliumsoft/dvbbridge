@@ -7,7 +7,7 @@ the Antennas + Tvheadend pair with one static binary and no runtime dependencies
 | Feature | How |
 |---|---|
 | Tuning | Linux DVB API v5 via raw ioctls (no cgo, no libdvbv5) |
-| Channel scan | UHF 21–48, DVB-T then DVB-T2 per frequency, all tuners in parallel; ordered by broadcast LCN, with TV numbered from 500 and radio from 600 |
+| Channel scan | UHF 21–48, DVB-T then DVB-T2 per frequency, all tuners in parallel; TV numbered from 1000 and radio from 2000, kept sticky so new channels fill free slots and a channel that drops off air is flagged Missing (not deleted) for you to remove in the UI |
 | Streaming | One tuner per multiplex, shared by every channel on it; each client gets a single-program TS with a rewritten PAT |
 | Guide | EIT p/f + schedule collected from every tuned multiplex, plus a background sweep on idle tuners (viewers preempt it); served as XMLTV |
 | Plex | `discover.json`, `lineup.json`, `lineup_status.json`, `lineup.post` (scan from Plex), `device.xml`, `/auto/vN`, SSDP |
@@ -77,6 +77,28 @@ TV and radio
 playback depend on browser codec support. Use **Copy stream URL** to open the
 raw stream in VLC if browser playback is unavailable.
 
+### Transcoding
+
+Browsers can only decode H.264 video with AAC audio, but Spanish DTT carries
+MPEG-2 (SD) and some HEVC (UHD) video and AC-3/E-AC-3 audio, which fail in the
+browser with a `MediaMSEError`. When [ffmpeg](https://ffmpeg.org/) is on the
+`PATH`, append `?transcode=1` to any stream URL to re-encode it to H.264/AAC
+inside the same MPEG-TS:
+
+```
+http://192.168.1.10:5004/stream/<channel-id>?transcode=1
+```
+
+The viewer does this automatically: when a channel fails to decode natively it
+retries once through the transcoder. The raw stream stays the default for every
+other client (Plex transcodes on its own); without ffmpeg, `?transcode=1`
+returns `501`.
+
+The video encoder defaults to `h264_v4l2m2m` (the Pi hardware encoder) on ARM
+and `libx264` elsewhere; override it with `-transcode-encoder` (or
+`transcode-encoder` in the config file). Software HD encoding on a Raspberry Pi
+is too slow, so the Pi relies on its hardware encoder.
+
 The user running it needs access to `/dev/dvb` (`sudo usermod -aG video $USER`,
 then log in again) and the dualHD firmware (`dvb-demod-si2168-*.fw`, shipped in
 `linux-firmware`).
@@ -144,10 +166,17 @@ file changes runtime paths without relocating the config file itself.
 The local `dvbbridge.cfg` is ignored by Git. If it contains an `auth` password,
 restrict its permissions with `chmod 600 dvbbridge.cfg`.
 
+Scans use spare tuner capacity and wait when all tuners are occupied. Playback
+has priority; if a viewer takes a scanning tuner, that scan step is retried.
+
 The bridge skips channel scanning on startup by default. Open `http://HOST:5004/` to
 start a scan, follow progress, or untick channels you don't want, then
 in Plex add a DVR with the address `HOST:5004` and the guide URL
 `http://HOST:5004/xmltv.xml` (XMLTV option).
+
+For IPTV players (VLC, Kodi PVR IPTV Simple, TiviMate), use the playlist
+`http://HOST:5004/playlist.m3u`. It lists enabled channels with `tvg-id`
+matching the XMLTV guide, channel numbers and logos.
 
 Flags: `-country ES`, `-listen`, `-base-url`, `-data`, `-uhf 21-48`, `-epg-interval 4h` (0 disables
 the idle sweep), and `-ssdp=false`. Use `-scan-on-start=true` to enable the startup
@@ -161,7 +190,7 @@ using `-auth user:password`. To keep the credential out of the process list,
 set `DVBBRIDGE_AUTH=user:password` or use `-auth-file FILE` instead (`auth`
 from the command line or configuration wins, then the environment variable, then
 the credential file). The Plex/HDHomeRun
-endpoints (`discover.json`, `lineup.json`, `/stream`, `/auto`, `device.xml`,
+endpoints (`discover.json`, `lineup.json`, `playlist.m3u`, `/stream`, `/auto`, `device.xml`,
 `xmltv.xml`) stay open, because that protocol cannot send credentials.
 
 ## Configure multiplexes
@@ -179,6 +208,15 @@ of `DVB-T` (TDT) or `DVB-T2` (TDT2), and an optional `bandwidth` in Hz
 (defaults to 8000000). A DVB-T2 entry may specify a `plp` from 0 to 255.
 Omit it to let the tuner select the pipe. Each entry is scanned independently,
 including multiple PLPs at the same frequency.
+
+Optional `modulation` values are `AUTO`, `QPSK`, `16QAM`, `64QAM`, and
+`256QAM` (DVB-T2 only). Optional `fec` values are `AUTO`, `1/2`, `2/3`,
+`3/4`, `5/6`, `7/8` (DVB-T only), `3/5`, and `4/5` (last two DVB-T2 only).
+Omitting either field enables automatic detection for that setting. For example:
+
+```json
+{"frequency": 634000000, "system": "DVB-T2", "bandwidth": 8000000, "modulation": "256QAM", "fec": "2/3"}
+```
 
 With `-muxes` set, both the web UI and Plex scan the configured list. Without
 it, the `-uhf` range scan tries DVB-T followed by DVB-T2 on each frequency.

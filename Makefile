@@ -1,7 +1,9 @@
 GO ?= go
 BUILD_FLAGS = -buildvcs=false -trimpath -ldflags='-s -w'
 
-.PHONY: build rpi1 test viewer-assets
+.PHONY: all build rpi1 test viewer-assets clean
+
+all: build rpi1
 
 build: viewer-assets
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o dvbbridge .
@@ -11,6 +13,9 @@ rpi1: viewer-assets
 
 test:
 	$(GO) test ./...
+
+clean:
+	rm -f dvbbridge dvbbridge-rpi1 web/mpegts.js web/mpegts.LICENSE
 
 viewer-assets: web/mpegts.js web/mpegts.LICENSE
 
