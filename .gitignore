@@ -1,6 +1,7 @@
 # Binaries
 /dvbbridge
 /dvbbridge-rpi1
+/dist/
 /web/mpegts.js
 /web/mpegts.LICENSE
 *.exe

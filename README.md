@@ -42,6 +42,60 @@ the DVB tuner driver and firmware described below.
 
 ## Run
 
+Use **Search** above the channel table to filter by name or number, and **Show**
+to switch between TV, radio, or both. Filters combine and stay applied after
+rescans and logo updates; filtering leaves current playback running.
+
+### Install as a systemd service
+
+Prebuilt tarballs include the installer and need no Go or Make on the tuner host.
+Choose `linux-amd64` for an x86-64 Linux machine or `linux-armv6` for a 32-bit
+Raspberry Pi 1. Extract into an empty directory and run:
+
+```sh
+tar -xzf dvbbridge-linux-armv6.tar.gz
+sudo ./install.sh
+```
+
+Use the amd64 filename instead on x86-64. Build both tarballs from source with
+`make tarball`; output goes in `dist/`. Packages contain the example configuration,
+but the installer preserves existing settings and does not copy the example
+automatically. To use it, copy `examples/dvbbridge.cfg` to
+`/etc/dvbbridge/dvbbridge.cfg` and restart the service.
+
+On the Linux tuner host:
+
+```sh
+make build
+sudo make install
+```
+
+This installs `/usr/local/bin/dvbbridge`, installs and enables
+`dvbbridge.service`, and starts (or restarts) it. To install a cross-built Pi 1
+binary on the Pi, use `sudo make install BIN=dvbbridge-rpi1` instead.
+The service runs as a systemd dynamic user with access to the `video` group,
+and stores state and logos in `/var/lib/dvbbridge`. Existing data elsewhere
+is not migrated automatically. Optional settings go in
+`/etc/dvbbridge/dvbbridge.cfg`; relative paths use `/etc/dvbbridge`.
+The service fixes its data directory at `/var/lib/dvbbridge`.
+After changing configuration, run `sudo systemctl restart dvbbridge`.
+View logs with `journalctl -u dvbbridge -f`.
+Reinstalling preserves configuration and state, but restarts active streams.
+For packaging, `make install DESTDIR=/path/to/staging` installs files without
+running systemctl. Build the binary before installing.
+
+For background operation without systemd:
+
+```sh
+./dvbbridge -daemon
+```
+
+This detaches from the terminal, prints the child PID, and appends stdout and
+stderr to `DATA/dvbbridge.log`. Stop it with `kill PID`. Check that log for
+startup errors; the parent reports process creation, not server readiness.
+Logs are not rotated automatically. Under systemd, omit `-daemon` so systemd
+can supervise the process directly.
+
 Use the **Logo** file picker beside a channel to upload or replace its logo (up to
 512 KiB, maximum 4096 × 4096 pixels). **Remove logo** clears it. Logos are stored
 in the data directory and survive rescans and restarts. Back up the `logos/`

@@ -679,6 +679,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:point
 .dot{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.8s ease-out infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 55%,transparent)}70%,100%{box-shadow:0 0 0 6px transparent}}
 .channel-logo{width:48px;height:32px;object-fit:contain;vertical-align:middle;margin-right:9px;border-radius:4px;background:var(--surface-2)}
+.channel-filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0}
+.channel-filters input,.channel-filters select{max-width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--fg);font:inherit}
+.channel-filters select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .channel-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .logo-upload{position:relative;display:inline-flex;align-items:center;gap:7px;overflow:hidden;padding:8px 15px;min-height:38px;border-radius:10px;cursor:pointer;white-space:nowrap}
 .logo-upload input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
@@ -746,6 +749,11 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:point
  <p class="note">Upload channel logos as PNG, JPEG or GIF (up to 512 KiB). Logos are included in the XMLTV guide.</p>
  <p id="logo-status" role="status"></p><ul id="logo-results"></ul>
  <div class="logo-tools"><button id="del-missing" type="button" class="secondary"><svg class="ico"><use href="#i-trash"/></svg>Remove missing channels</button></div>
+ <div class="channel-filters">
+  <label for="channel-search">Search <input id="channel-search" type="search" placeholder="Channel name or number"></label>
+  <label for="channel-type">Show <select id="channel-type"><option value="all">TV &amp; radio</option><option value="false">TV</option><option value="true">Radio</option></select></label>
+ </div>
+ <p id="channel-empty" class="mut" role="status" hidden>No matching channels.</p>
  <div class="tablewrap"><table id="chans"></table></div>
 </section>
 </main>
@@ -787,17 +795,29 @@ async function status(){
  $('#scanst').textContent=s.scan.running?'scanning… '+s.scan.progress+'% · '+s.scan.found+' found':(s.scan.error||(s.scan.total?'Last scan: '+s.scan.added+' new · '+s.scan.missing+' missing · '+s.scan.total+' channels':''));
  $('#summary').textContent=s.enabled+' of '+s.channels+' channels sent to Plex · '+s.guideEvents+' guide events';
  return s.scan.running}
+function filterChannels(){
+ const query=$('#channel-search').value.trim().toLocaleLowerCase(),type=$('#channel-type').value;
+ let visible=0;
+ for(const row of $('#chans').querySelectorAll('tr[data-search]')){
+  row.hidden=!(row.dataset.search.includes(query)&&(type==='all'||row.dataset.radio===type));
+  if(!row.hidden)visible++;
+ }
+ $('#channel-empty').hidden=visible>0;
+}
+$('#channel-search').addEventListener('input',filterChannels);
+$('#channel-type').addEventListener('change',filterChannels);
 async function chans(){
  const c=await (await fetch('/api/channels')).json();
  c.sort((a,b)=>Number(a.radio)-Number(b.radio));
  $('#chans').innerHTML='<tr><th>#</th><th>Name</th><th>Multiplex</th><th>Plex</th><th></th></tr>'+c.map(c=>
-  '<tr><td>'+esc(c.number)+'</td><td>'+(c.logo?'<img class="channel-logo" alt="" src="'+esc(c.logo)+'">':'')+esc(c.displayName)+(c.encrypted?' <span class="pill lock"><svg class="ico"><use href="#i-lock"/></svg>Encrypted</span>':'')+(c.missing?' <span class="pill warn"><svg class="ico"><use href="#i-warn"/></svg>Missing</span>':'')+'</td><td class="mut">'+esc(c.mux.system)+' '+c.mux.frequency/1e6+'</td>'+
+  '<tr data-search="'+esc((c.number+' '+c.displayName).toLocaleLowerCase())+'" data-radio="'+Boolean(c.radio)+'"><td>'+esc(c.number)+'</td><td>'+(c.logo?'<img class="channel-logo" alt="" src="'+esc(c.logo)+'">':'')+esc(c.displayName)+(c.encrypted?' <span class="pill lock"><svg class="ico"><use href="#i-lock"/></svg>Encrypted</span>':'')+(c.missing?' <span class="pill warn"><svg class="ico"><use href="#i-warn"/></svg>Missing</span>':'')+'</td><td class="mut">'+esc(c.mux.system)+' '+c.mux.frequency/1e6+'</td>'+
   '<td><input type="checkbox" data-id="'+esc(c.id)+'"'+(c.enabled?' checked':'')+'></td><td><div class="channel-actions">'+
   (!c.encrypted&&c.mux.frequency?'<button type="button" data-play="/stream/'+encodeURIComponent(c.id)+'" data-name="'+esc(c.displayName)+'" data-radio="'+Boolean(c.radio)+'">Play</button> ':'')+
   '<label class="logo-upload"><svg class="ico"><use href="#i-upload"/></svg>'+(c.logo?'Replace logo':'Upload logo')+'<input type="file" accept="image/png,image/jpeg,image/gif" data-logo="'+esc(c.id)+'" aria-label="Upload logo for '+esc(c.displayName)+'"></label>'+
   (c.logo?'<button type="button" class="secondary" data-remove-logo="'+esc(c.id)+'"><svg class="ico"><use href="#i-trash"/></svg>Remove logo</button>':'')+
   '<button type="button" class="secondary" data-copy="/stream/'+encodeURIComponent(c.id)+'">Copy stream URL</button>'+
-  '<button type="button" class="secondary" data-del="'+esc(c.id)+'"><svg class="ico"><use href="#i-trash"/></svg>Delete</button></div></td></tr>').join('')}
+  '<button type="button" class="secondary" data-del="'+esc(c.id)+'"><svg class="ico"><use href="#i-trash"/></svg>Delete</button></div></td></tr>').join('');
+ filterChannels()}
 $('#chans').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(b&&confirm('Delete this channel? A rescan re-adds it if still broadcast.'))fetch('/api/channels/'+encodeURIComponent(b.dataset.del),{method:'DELETE'}).then(r=>r.ok?chans():r.text().then(t=>alert(t)))});
 $('#del-missing').addEventListener('click',()=>{if(confirm('Remove all channels flagged Missing? A rescan re-adds any still broadcast.'))fetch('/api/channels',{method:'DELETE'}).then(r=>r.ok?chans():r.text().then(t=>alert(t)))});
 $('#chans').addEventListener('change',e=>{const id=e.target.dataset.id;if(id)fetch('/api/channels/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})}).then(status)});

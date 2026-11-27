@@ -159,7 +159,27 @@ func (a *App) defaultCountry() string {
 	return a.country
 }
 
+// startDaemon keeps the working directory and redirects output before detaching.
+func startDaemon(executable string, args []string, dataDir string) (*exec.Cmd, error) {
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return nil, err
+	}
+	output, err := os.OpenFile(filepath.Join(dataDir, "dvbbridge.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer output.Close()
+	cmd := exec.Command(executable, args...)
+	cmd.Stdout, cmd.Stderr = output, output
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
+
 func main() {
+	daemon := flag.Bool("daemon", false, "run in the background; append logs to DATA/dvbbridge.log")
 	flag.String("root-dir", ".", "base directory for relative data, mux, auth and TLS paths")
 	flag.String("config", "dvbbridge.cfg", "configuration file (loaded automatically if present; empty disables)")
 	country := flag.String("country", "ES", "two-letter country code for channel logo matching")
@@ -254,6 +274,19 @@ func main() {
 	}
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *daemon {
+		executable, err := os.Executable()
+		if err != nil {
+			log.Fatal(err)
+		}
+		cmd, err := startDaemon(executable, append(os.Args[1:], "-daemon=false"), *data)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("daemon started with PID %d; logs: %s", cmd.Process.Pid, filepath.Join(*data, "dvbbridge.log"))
+		cmd.Process.Release()
+		return
 	}
 	if err := readJSON(filepath.Join(*data, "state.json"), &a.state); err != nil {
 		log.Fatalf("state.json: %v", err)

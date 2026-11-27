@@ -1,0 +1,16 @@
+[Unit]
+Description=DVB Bridge network tuner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=video
+StateDirectory=dvbbridge
+WorkingDirectory=/var/lib/dvbbridge
+ExecStart=/usr/local/bin/dvbbridge -root-dir /etc/dvbbridge -data /var/lib/dvbbridge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
