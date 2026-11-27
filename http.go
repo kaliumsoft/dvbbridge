@@ -9,12 +9,14 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"mime"
 	"net/http"
 	"net/url"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,6 +49,7 @@ func (a *App) handler() http.Handler {
 	assets := http.FileServerFS(viewerAssets)
 	mux.Handle("GET /web/viewer.js", assets)
 	page := strings.Replace(indexHTML, "{{country}}", a.defaultCountry(), 1)
+	page = strings.Replace(page, "{{build}}", html.EscapeString(gitCommit+" · built "+buildDate), 1)
 	if file, err := viewerAssets.Open("web/mpegts.js"); err == nil {
 		file.Close()
 		page = strings.Replace(page, "<!-- viewer library -->", `<script src="/web/mpegts.js"></script>`, 1)
@@ -155,6 +158,22 @@ func (a *App) handler() http.Handler {
 			"baseURL": a.base, "xmltv": a.base + "/xmltv.xml", "lastStream": a.lastStream}
 		a.mu.RUnlock()
 		writeJSON(w, 200, st)
+	})
+	mux.HandleFunc("POST /api/tuners/{adapter}/{frontend}/stop", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSON(w, r) {
+			return
+		}
+		adapter, errA := strconv.Atoi(r.PathValue("adapter"))
+		frontend, errF := strconv.Atoi(r.PathValue("frontend"))
+		if errA != nil || errF != nil || adapter < 0 || frontend < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tuner"})
+			return
+		}
+		if err := a.pool.StopIdle(adapter, frontend); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/scan", func(w http.ResponseWriter, r *http.Request) {
 		if !requireJSON(w, r) {
@@ -345,7 +364,7 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 		http.Error(w, "transcoding requested but ffmpeg is not installed", http.StatusNotImplemented)
 		return
 	}
-	sub, err := a.pool.Acquire(r.Context(), c.Mux, false, 5*time.Second)
+	sub, err := a.pool.Acquire(r.Context(), c.Mux, "stream", 5*time.Second)
 	if err != nil {
 		result.Reason, result.Error = "tuning_failed", err.Error()
 		switch {
@@ -647,6 +666,7 @@ h1,h2,h3{margin:0;font-weight:650}
 .brand{display:flex;align-items:center;gap:11px;font-size:1.15rem;font-weight:700}
 .brand .mark{width:36px;height:36px;display:grid;place-items:center;border-radius:10px;background:var(--acc);color:var(--acc-fg)}
 .brand .mark .ico{width:20px;height:20px}
+.build-info{font-size:.78rem;font-weight:400;color:var(--mut)}
 .top nav{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap}
 .top nav a{display:inline-flex;align-items:center;gap:7px;padding:8px 12px;border-radius:9px;color:var(--fg);font-size:.9rem}
 .top nav a:hover{background:var(--surface-2);text-decoration:none}
@@ -711,6 +731,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:point
 </defs></svg>
 <header class="top"><div class="bar">
  <div class="brand"><span class="mark"><svg class="ico"><use href="#i-signal"/></svg></span>DVB&nbsp;Bridge</div>
+ <span class="build-info">{{build}}</span>
  <nav>
   <a href="/xmltv.xml"><svg class="ico"><use href="#i-guide"/></svg>XMLTV guide</a>
   <a href="/lineup.json"><svg class="ico"><use href="#i-lineup"/></svg>Lineup</a>
@@ -722,7 +743,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:point
 <section class="card">
  <div class="card-head"><h2>Tuners</h2></div>
  <div class="tablewrap"><table id="tuners"></table></div>
- <p class="note">Signal readings update every two seconds while tuned. Relative percentages are driver-specific. Error counters are cumulative, not error rates; unavailable readings are unsupported or not ready.</p>
+ <p id="tuner-result" class="note" role="status"></p>
+ <p class="note">Release tuner stops its current session when no viewers are connected. EPG collection may move to another multiplex; channel scans may retry. Signal readings update every two seconds while tuned. Relative percentages are driver-specific. Error counters are cumulative, not error rates; unavailable readings are unsupported or not ready.</p>
 </section>
 <section class="card">
  <div class="card-head"><h2>Last stream result</h2></div>
@@ -784,13 +806,15 @@ async function status(){
    'PMT '+(last.pmt?'found':'missing'), last.error
   ].filter(Boolean).join(' · ');
  }
- $('#tuners').innerHTML='<tr><th>Device</th><th>Name</th><th>State</th><th>Signal</th><th>Avg input</th><th>Queue / peak</th><th>Queue disconnects</th></tr>'+(s.devices.length?s.devices.map(d=>{
+ $('#tuners').innerHTML='<tr><th>Device</th><th>Name</th><th>State</th><th>Used for</th><th>Signal</th><th>Avg input</th><th>Queue / peak</th><th>Queue disconnects</th><th>Action</th></tr>'+(s.devices.length?s.devices.map(d=>{
   const t=s.tuners.find(t=>t.adapter==d.adapter&&t.frontend==d.frontend);
   const st=d.error?'<span class="pill warn"><svg class="ico"><use href="#i-warn"/></svg>'+esc(d.error)+'</span>':t&&t.busy?'<span class="pill live"><span class="dot"></span>'+esc(t.mux.system+' '+(t.mux.frequency/1e6)+' MHz · '+t.viewers+' viewer(s)')+'</span>':'<span class="mut">idle</span>';
+  const uses=t&&t.busy?t.uses.map(use=>({stream:'Live playback',epg:'EPG collection',scan:'Channel scan',reconnect:'Waiting for reconnect'})[use]||use).join(' · '):'—';
+  const action=t&&t.busy&&t.viewers===0?'<button data-adapter="'+d.adapter+'" data-frontend="'+d.frontend+'">Release tuner</button>':'';
   const input=t&&t.busy?t.inputMbps.toFixed(2)+' Mbps':'—';
   const queue=t&&t.busy?t.queueChunks+' / '+t.peakQueueChunks+' of '+t.queueCapacity:'—';
   const disconnects=t?t.queueDisconnects:'—';
-  return '<tr><td>adapter'+d.adapter+'/frontend'+d.frontend+'</td><td>'+esc(d.name||'')+'</td><td>'+st+'</td><td>'+esc(signalText(t))+'</td><td>'+input+'</td><td>'+queue+'</td><td>'+disconnects+'</td></tr>'}).join(''):'<tr><td colspan=7>No tuner found. Attach the device and restart.</td></tr>');
+  return '<tr><td>adapter'+d.adapter+'/frontend'+d.frontend+'</td><td>'+esc(d.name||'')+'</td><td>'+st+'</td><td>'+esc(uses)+'</td><td>'+esc(signalText(t))+'</td><td>'+input+'</td><td>'+queue+'</td><td>'+disconnects+'</td><td>'+action+'</td></tr>'}).join(''):'<tr><td colspan=9>No tuner found. Attach the device and restart.</td></tr>');
  $('#scan').disabled=s.scan.running||!s.tuners.length;
  $('#scanst').textContent=s.scan.running?'scanning… '+s.scan.progress+'% · '+s.scan.found+' found':(s.scan.error||(s.scan.total?'Last scan: '+s.scan.added+' new · '+s.scan.missing+' missing · '+s.scan.total+' channels':''));
  $('#summary').textContent=s.enabled+' of '+s.channels+' channels sent to Plex · '+s.guideEvents+' guide events';
@@ -848,6 +872,15 @@ $('#find-logos').onclick=async()=>{
   }
   for(const warning of report.warnings){const li=document.createElement('li');li.textContent=warning;$('#logo-results').append(li)}
  }catch(error){status.textContent=error.message}finally{button.disabled=false}
+};
+$('#tuners').onclick=async event=>{
+ const button=event.target.closest('button[data-adapter]');if(!button)return;
+ button.disabled=true;$('#tuner-result').textContent='Releasing tuner…';
+ try{
+  const response=await fetch('/api/tuners/'+button.dataset.adapter+'/'+button.dataset.frontend+'/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  if(!response.ok)throw new Error((await response.json()).error);
+  $('#tuner-result').textContent='Tuner session released.';await status();
+ }catch(error){$('#tuner-result').textContent=error.message}finally{button.disabled=false}
 };
 $('#scan').onclick=async()=>{
  const button=$('#scan');button.disabled=true;let running=false;

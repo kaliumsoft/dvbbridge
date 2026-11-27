@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +19,7 @@ func TestScanYieldsToPlayback(t *testing.T) {
 	p.linger = 0
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	viewer, err := p.Acquire(ctx, Mux{Frequency: 1}, false, time.Second)
+	viewer, err := p.Acquire(ctx, Mux{Frequency: 1}, "stream", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +41,7 @@ func TestScanYieldsToPlayback(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("scan did not use spare adapter")
 	}
-	other, err := p.Acquire(ctx, Mux{Frequency: 3}, false, time.Second)
+	other, err := p.Acquire(ctx, Mux{Frequency: 3}, "stream", time.Second)
 	if err != nil {
 		t.Fatalf("playback could not preempt scan: %v", err)
 	}
@@ -63,5 +64,26 @@ func TestScanYieldsToPlayback(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("scan did not abort while waiting for a spare adapter")
+	}
+}
+
+func TestEmptyInitialScanKernelHint(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		for _, tuneErr := range []error{errNoLock, errors.New("frontend initialization failed")} {
+			a := testApp(t)
+			if existing {
+				a.state.Channels = []Channel{{ID: "1.2.3"}}
+			}
+			a.pool = NewPool([]Device{{}}, func(context.Context, Device, Mux, time.Duration) (io.ReadCloser, error) {
+				return nil, tuneErr
+			})
+			a.runScan(context.Background())
+			if got := strings.Contains(a.scan.Error, "sudo journalctl -k -b"); got == existing {
+				t.Fatalf("existing=%v error=%v: unexpected scan message %q", existing, tuneErr, a.scan.Error)
+			}
+			if tuneErr != errNoLock && !strings.Contains(a.scan.Error, tuneErr.Error()) {
+				t.Fatalf("lost initialization error: %q", a.scan.Error)
+			}
+		}
 	}
 }

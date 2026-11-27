@@ -30,6 +30,9 @@ import (
 var diagnosticLevel = new(slog.LevelVar)
 var diagnostics = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: diagnosticLevel}))
 
+var gitCommit = "unknown"
+var buildDate = "unknown"
+
 type State struct {
 	DeviceID string    `json:"deviceId"`
 	Channels []Channel `json:"channels"`
@@ -179,6 +182,7 @@ func startDaemon(executable string, args []string, dataDir string) (*exec.Cmd, e
 }
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	daemon := flag.Bool("daemon", false, "run in the background; append logs to DATA/dvbbridge.log")
 	flag.String("root-dir", ".", "base directory for relative data, mux, auth and TLS paths")
 	flag.String("config", "dvbbridge.cfg", "configuration file (loaded automatically if present; empty disables)")

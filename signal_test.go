@@ -26,7 +26,7 @@ func TestPoolSamplesSignalWithoutTransportData(t *testing.T) {
 		return signalTestStream{r}, nil
 	})
 	p.linger = 0
-	sub, err := p.Acquire(context.Background(), Mux{Frequency: 490000000}, false, time.Second)
+	sub, err := p.Acquire(context.Background(), Mux{Frequency: 490000000}, "stream", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

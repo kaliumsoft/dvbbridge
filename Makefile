@@ -1,5 +1,7 @@
 GO ?= go
-BUILD_FLAGS = -buildvcs=false -trimpath -ldflags='-s -w'
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILD_FLAGS = -buildvcs=false -trimpath -ldflags='-s -w -X main.gitCommit=$(GIT_COMMIT) -X main.buildDate=$(BUILD_DATE)'
 BIN ?= dvbbridge
 DESTDIR ?=
 

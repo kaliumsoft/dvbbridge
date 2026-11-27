@@ -260,10 +260,21 @@ func (a *App) runScan(ctx context.Context) {
 	}
 	if scanErr != nil {
 		a.scan.Error = scanErr.Error()
-		return
 	}
 	if len(found) == 0 {
+		if len(a.state.Channels) == 0 {
+			if a.scan.Error != "" {
+				a.scan.Error += ". "
+			}
+			a.scan.Error += "No channels found. Check the antenna and scan frequencies, and check kernel messages (sudo journalctl -k -b or sudo dmesg) for tuner firmware or driver errors."
+		}
 		log.Print("channel scan finished: no services found")
+		if a.scan.Error != "" {
+			log.Print(a.scan.Error)
+		}
+		return
+	}
+	if scanErr != nil {
 		return
 	}
 	previous := a.state.Channels
@@ -299,7 +310,7 @@ nextMux:
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
-			sub, err := a.pool.Acquire(ctx, m, true, 2500*time.Millisecond)
+			sub, err := a.pool.Acquire(ctx, m, "scan", 2500*time.Millisecond)
 			if errors.Is(err, errNoLock) {
 				diagnostics.Info("no signal lock", "mux", m.String())
 				continue nextMux

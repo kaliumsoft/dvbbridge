@@ -58,6 +58,7 @@ type Sub struct {
 	C          chan []byte
 	sess       *session
 	background bool
+	purpose    string
 	queueFull  bool // read after C closes
 }
 
@@ -73,14 +74,15 @@ func NewPool(devs []Device, tune tuneFunc) *Pool {
 
 func (p *Pool) Size() int { return len(p.slots) }
 
-func (p *Pool) Acquire(ctx context.Context, m Mux, background bool, lockTimeout time.Duration) (*Sub, error) {
+func (p *Pool) Acquire(ctx context.Context, m Mux, purpose string, lockTimeout time.Duration) (*Sub, error) {
 	p.mu.Lock()
+	background := purpose != "stream"
 	s := p.sessionFor(m, background, lockTimeout)
 	if s == nil {
 		p.mu.Unlock()
 		return nil, ErrNoTuner
 	}
-	sub := &Sub{C: make(chan []byte, subscriberQueueCapacity), sess: s, background: background}
+	sub := &Sub{C: make(chan []byte, subscriberQueueCapacity), sess: s, background: background, purpose: purpose}
 	s.subs[sub] = true
 	if s.linger != nil {
 		s.linger.Stop()
@@ -168,6 +170,7 @@ type TunerStatus struct {
 	Device
 	Signal           *SignalStatus `json:"signal,omitempty"`
 	Mux              *Mux          `json:"mux,omitempty"`
+	Uses             []string      `json:"uses"`
 	Viewers          int           `json:"viewers"`
 	Busy             bool          `json:"busy"`
 	InputBytes       uint64        `json:"inputBytes"`
@@ -183,7 +186,7 @@ func (p *Pool) Status() []TunerStatus {
 	defer p.mu.Unlock()
 	out := []TunerStatus{}
 	for _, sl := range p.slots {
-		st := TunerStatus{Device: sl.dev, QueueCapacity: subscriberQueueCapacity, QueueDisconnects: sl.queueDisconnects}
+		st := TunerStatus{Device: sl.dev, Uses: []string{}, QueueCapacity: subscriberQueueCapacity, QueueDisconnects: sl.queueDisconnects}
 		if s := sl.sess; s != nil && s.ctx.Err() == nil {
 			m := s.mux
 			st.Mux, st.Busy = &m, true
@@ -192,16 +195,47 @@ func (p *Pool) Status() []TunerStatus {
 			if elapsed := time.Since(s.started).Seconds(); s.inputBytes > 0 && elapsed > 0 {
 				st.InputMbps = float64(s.inputBytes) * 8 / elapsed / 1e6
 			}
+			uses := map[string]bool{}
 			for sub := range s.subs {
+				uses[sub.purpose] = true
 				st.QueueChunks = max(st.QueueChunks, len(sub.C))
 				if !sub.background {
 					st.Viewers++
 				}
 			}
+			for _, use := range []string{"stream", "epg", "scan"} {
+				if uses[use] {
+					st.Uses = append(st.Uses, use)
+				}
+			}
+			if len(s.subs) == 0 {
+				st.Uses = append(st.Uses, "reconnect")
+			}
 		}
 		out = append(out, st)
 	}
 	return out
+}
+
+// StopIdle checks viewers under the same lock used to attach them.
+func (p *Pool) StopIdle(adapter, frontend int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, sl := range p.slots {
+		if sl.dev.Adapter != adapter || sl.dev.Frontend != frontend {
+			continue
+		}
+		if s := sl.sess; s != nil && s.ctx.Err() == nil {
+			for sub := range s.subs {
+				if !sub.background {
+					return errors.New("tuner has active viewers")
+				}
+			}
+			s.cancel()
+		}
+		return nil
+	}
+	return errors.New("tuner not found")
 }
 
 func (s *session) run(prev *session) {

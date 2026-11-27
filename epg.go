@@ -147,7 +147,7 @@ func (a *App) epgLoop(ctx context.Context, interval time.Duration) {
 			if ctx.Err() != nil {
 				return
 			}
-			sub, err := a.pool.Acquire(ctx, m, true, 4*time.Second)
+			sub, err := a.pool.Acquire(ctx, m, "epg", 4*time.Second)
 			if err != nil {
 				continue
 			}

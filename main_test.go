@@ -317,7 +317,7 @@ func TestPoolQueueStatistics(t *testing.T) {
 		return reader, nil
 	})
 	p.linger = 0
-	sub, err := p.Acquire(context.Background(), Mux{Frequency: 1}, false, time.Second)
+	sub, err := p.Acquire(context.Background(), Mux{Frequency: 1}, "stream", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,28 +344,28 @@ func TestPoolSharingAndPreemption(t *testing.T) {
 		t.Fatal("broken device must not be pooled")
 	}
 	m1, m2, m3 := Mux{Frequency: 1}, Mux{Frequency: 2}, Mux{Frequency: 3}
-	a, err := p.Acquire(ctx, m1, false, time.Second)
+	a, err := p.Acquire(ctx, m1, "stream", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := p.Acquire(ctx, m1, false, time.Second) // same multiplex shares the tuner
+	b, err := p.Acquire(ctx, m1, "stream", time.Second) // same multiplex shares the tuner
 	if err != nil || a.sess != b.sess {
 		t.Fatal("same multiplex should share a session")
 	}
-	bg, err := p.Acquire(ctx, m2, true, time.Second)
+	bg, err := p.Acquire(ctx, m2, "epg", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Acquire(ctx, m3, true, time.Second); !errors.Is(err, ErrNoTuner) {
+	if _, err := p.Acquire(ctx, m3, "epg", time.Second); !errors.Is(err, ErrNoTuner) {
 		t.Fatalf("background must not preempt anything, got %v", err)
 	}
-	c, err := p.Acquire(ctx, m3, false, time.Second) // viewer preempts the guide grabber
+	c, err := p.Acquire(ctx, m3, "stream", time.Second) // viewer preempts the guide grabber
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range bg.C { // preempted subscriber's channel is closed
 	}
-	if _, err := p.Acquire(ctx, Mux{Frequency: 4}, false, time.Second); !errors.Is(err, ErrNoTuner) {
+	if _, err := p.Acquire(ctx, Mux{Frequency: 4}, "stream", time.Second); !errors.Is(err, ErrNoTuner) {
 		t.Fatalf("want ErrNoTuner, got %v", err)
 	}
 	if got := <-c.C; len(got) == 0 || len(got)%tsPacketSize != 0 {
@@ -394,7 +394,7 @@ func TestPoolSharingAndPreemption(t *testing.T) {
 func TestPoolNoLock(t *testing.T) {
 	p, f := newFakePool()
 	f.noLock[9] = true
-	if _, err := p.Acquire(context.Background(), Mux{Frequency: 9}, false, time.Second); !errors.Is(err, errNoLock) {
+	if _, err := p.Acquire(context.Background(), Mux{Frequency: 9}, "stream", time.Second); !errors.Is(err, errNoLock) {
 		t.Fatalf("got %v", err)
 	}
 	time.Sleep(20 * time.Millisecond)
@@ -425,7 +425,7 @@ func TestConfiguredMuxScan(t *testing.T) {
 		return nil, errNoLock
 	})
 	a.runScan(context.Background())
-	if a.scan.Error != "" || a.scan.Progress != 100 || len(attempted) != 3 {
+	if !strings.Contains(a.scan.Error, "sudo journalctl -k -b") || a.scan.Progress != 100 || len(attempted) != 3 {
 		t.Fatalf("scan status %+v, attempted %v", a.scan, attempted)
 	}
 	keys := map[string]bool{}
