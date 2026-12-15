@@ -1,0 +1,11 @@
+[
+  {"frequency": 538000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 546000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 562000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 586000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 602000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 610000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 634000000, "system": "DVB-T", "fec": "2/3"},
+  {"frequency": 642000000, "system": "DVB-T2", "fec": "2/3"},
+  {"frequency": 666000000, "system": "DVB-T", "fec": "2/3"}
+]
