@@ -69,7 +69,7 @@ func TestMuxRejectsInvalidTuning(t *testing.T) {
 }
 
 func TestLocalMuxFile(t *testing.T) {
-	muxes, err := readMuxes("muxes.json")
+	muxes, err := readMuxes("testdata/muxes.json")
 	if err != nil {
 		t.Fatal(err)
 	}
