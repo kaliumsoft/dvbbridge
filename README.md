@@ -1,5 +1,8 @@
 # DVB Bridge
 
+[![CI](https://github.com/mbartsch/dvbbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/mbartsch/dvbbridge/actions/workflows/ci.yml)
+[Website](https://mbartsch.github.io/dvbbridge/)
+
 Turns a local DVB-T/T2 USB tuner (built for the Hauppauge WinTV-dualHD) into an
 HDHomeRun-compatible network tuner for Plex, targeting Spanish DTT. It replaces
 the Antennas + Tvheadend pair with one static binary. Raw streaming needs no
@@ -24,6 +27,8 @@ The process needs read/write access to its DVB devices.
 From a source checkout:
 
 ```sh
+git clone https://github.com/mbartsch/dvbbridge.git
+cd dvbbridge
 make build
 ./dvbbridge -base-url http://192.168.1.10:5004
 ```
@@ -591,3 +596,8 @@ firmware, reception and playback on real hardware.
 
 Plex protocol behaviour is informed by the adjacent Antennas project; no
 Antennas or Tvheadend source code is copied.
+
+## License
+
+DVB Bridge is licensed under the [GNU AGPL v3.0](LICENSE). The bundled
+mpegts.js player keeps its own license, included in the release packages.

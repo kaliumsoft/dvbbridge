@@ -37,6 +37,7 @@ function setup({mse = true, clipboard = false} = {}) {
    location: {href: 'http://tuner:5004/'}, addEventListener() {},
    mpegts: mse ? {
     getFeatureList: () => ({mseLivePlayback: true}), Events: {ERROR: 'error', MEDIA_INFO: 'media_info'},
+    ErrorDetails: {MEDIA_MSE_ERROR: 'MediaMSEError'},
     createPlayer() {
      calls.push('create');
      return {

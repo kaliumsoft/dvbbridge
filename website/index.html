@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DVB Bridge: a DVB-T/T2 network tuner for Plex</title>
+<meta name="description" content="DVB Bridge turns a USB DVB-T/T2 tuner on Linux into an HDHomeRun-compatible network tuner for Plex, IPTV players and browsers.">
+<meta property="og:title" content="DVB Bridge">
+<meta property="og:description" content="Turn a USB DVB-T/T2 tuner on Linux into a network tuner for Plex, IPTV players and browsers.">
+<meta property="og:url" content="https://mbartsch.github.io/dvbbridge/">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f4f5f0;--fg:#1c211d;--mut:#566058;--line:#cbd1c8;--acc:#0b6b4f;--on:#fff;--code:#e7eae2}
+@media (prefers-color-scheme:dark){:root{--bg:#151916;--fg:#e8ece6;--mut:#a1aca3;--line:#38403a;--acc:#6fd3ae;--on:#10231b;--code:#202621}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,sans-serif}
+header,main,footer{max-width:940px;margin:0 auto;padding:0 24px}
+header{display:flex;flex-wrap:wrap;gap:8px 24px;padding-block:20px;align-items:baseline}
+header strong{margin-right:auto}
+a{color:var(--acc);text-underline-offset:3px}
+a:focus-visible,pre:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
+h1{font-size:clamp(2.1rem,6vw,3.6rem);line-height:1.08;letter-spacing:-.03em;margin:56px 0 20px;max-width:15ch}
+h2{font-size:1.5rem;line-height:1.25;margin:0 0 16px}
+section{padding:40px 0;border-top:1px solid var(--line)}
+section.intro{border:0;padding-top:0}
+p{max-width:64ch;margin:0 0 16px}
+.lede{font-size:1.2rem;color:var(--mut)}
+.btn{display:inline-block;background:var(--acc);color:var(--on);padding:11px 20px;border-radius:6px;text-decoration:none;font-weight:600;margin:8px 16px 0 0}
+.path{display:grid;grid-template-columns:1fr 1fr 1fr;list-style:none;margin:48px 0 0;padding:0;border:1px solid var(--line);border-radius:6px}
+.path li{padding:20px}
+.path li+li{border-left:1px solid var(--line)}
+.path b{display:block}
+.path span{color:var(--mut);font-size:.94rem}
+dl{display:grid;grid-template-columns:11rem 1fr;gap:14px 24px;margin:0}
+dt{font-weight:650}
+dd{margin:0;max-width:60ch}
+pre{background:var(--code);padding:18px 20px;border-radius:6px;overflow-x:auto;font-size:.92rem}
+code{font-family:ui-monospace,monospace}
+footer{border-top:1px solid var(--line);padding-block:24px 48px;color:var(--mut);font-size:.94rem}
+@media (max-width:640px){h1{margin-top:32px}.path,dl{grid-template-columns:1fr}.path li+li{border-left:0;border-top:1px solid var(--line)}dl{gap:2px}dd{margin-bottom:14px}}
+</style>
+</head>
+<body>
+<header>
+  <strong>DVB Bridge</strong>
+  <a href="#start">Get started</a>
+  <a href="https://github.com/mbartsch/dvbbridge#readme">Documentation</a>
+  <a href="https://github.com/mbartsch/dvbbridge">GitHub</a>
+</header>
+<main>
+  <section class="intro">
+    <h1>Broadcast TV, on your network.</h1>
+    <p class="lede">DVB Bridge turns a USB DVB-T/T2 tuner on Linux into an HDHomeRun-compatible network tuner. Watch and record from Plex, an IPTV player or a browser.</p>
+    <a class="btn" href="#start">Build and run</a>
+    <a href="https://github.com/mbartsch/dvbbridge">View the source</a>
+    <ol class="path">
+      <li><b>Antenna and USB tuner</b><span>DVB-T and DVB-T2, built for the Hauppauge WinTV-dualHD</span></li>
+      <li><b>DVB Bridge</b><span>One static Go binary, on x86-64 or a Raspberry Pi</span></li>
+      <li><b>Your players</b><span>Plex, VLC, Kodi, TiviMate or the built-in web player</span></li>
+    </ol>
+  </section>
+  <section>
+    <h2>What it does</h2>
+    <dl>
+      <dt>Shares tuners</dt><dd>Each multiplex uses one tuner, however many of its channels are being watched.</dd>
+      <dt>Scans channels</dt><dd>Searches UHF 21–48 or your own multiplex plan. Channel numbers stay the same after a rescan.</dd>
+      <dt>Builds a guide</dt><dd>Collects programme data from the broadcast and serves it as XMLTV.</dd>
+      <dt>Finds logos</dt><dd>Looks up missing channel logos on request and stores them locally. You can also upload your own.</dd>
+      <dt>Plays in a browser</dt><dd>With ffmpeg installed, it can convert streams your browser cannot decode to H.264 and AAC.</dd>
+    </dl>
+  </section>
+  <section id="start">
+    <h2>Get started</h2>
+    <p>You need a Linux host with a working DVB-T/T2 tuner, Go 1.24 or later, Make, curl, tar and Python 3.</p>
+<pre tabindex="0"><code>git clone https://github.com/mbartsch/dvbbridge.git
+cd dvbbridge
+make build
+./dvbbridge -base-url http://192.168.1.10:5004</code></pre>
+    <p>Use your own host's address. Open it in a browser and select <b>Scan</b>. Then add <code>HOST:5004</code> to Plex as a DVR tuner, with <code>http://HOST:5004/xmltv.xml</code> as the guide.</p>
+    <p>Streams and Plex endpoints have no authentication, so run DVB Bridge on a trusted network.</p>
+    <p>The <a href="https://github.com/mbartsch/dvbbridge#readme">README</a> covers the systemd service, Raspberry Pi builds, configuration and troubleshooting.</p>
+  </section>
+</main>
+<footer>Licensed under the <a href="https://github.com/mbartsch/dvbbridge/blob/master/LICENSE">GNU AGPL v3.0</a>. Not affiliated with Plex or HDHomeRun.</footer>
+</body>
+</html>
