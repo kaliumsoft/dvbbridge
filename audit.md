@@ -1,0 +1,230 @@
+# DVB Bridge audit
+
+**What this repo does:** DVB Bridge turns Linux USB TV tuners into network tuners for Plex, IPTV players and browsers. It scans channels, streams broadcasts, collects programme guides and manages logos.
+
+**Assumed load:** One always-on Raspberry Pi or Linux server, two tuners, 50–100 channels, several simultaneous viewers and background guide collection.
+
+**Scope:** Working tree at `5451396` on 2026-12-21, including the uncommitted change to `scripts/patch-viewer.py`. Line numbers refer to that snapshot. The audit made no source changes.
+
+**Status (2026-12-21):** Findings 1–10 fixed locally. Findings 11–19 remain open. The original findings and verification results below describe the pre-fix snapshot.
+
+## Must fix
+
+### 1. Viewer build is broken — Fixed
+
+**Resolution:** Restored the original path assignment. Forced asset regeneration and both Dolby playback tests passed.
+
+[`scripts/patch-viewer.py:10–12`](scripts/patch-viewer.py#L10-L12) · [`Makefile:36–42`](Makefile#L36-L42)
+
+- **What this is:** The build patches the bundled browser player.
+- **Problem:** An uncommitted change removed the `path` assignment. Running the script produced `NameError: name 'path' is not defined`.
+- **Fix:** Restore `path = Path(sys.argv[1])`. Remove the hardcoded checkout directory check. Make builds use a temporary directory.
+- **If we skip it:** Fresh builds and viewer asset updates fail in this working tree.
+
+### 2. Daemon mode can launch children indefinitely — Fixed
+
+**Resolution:** Rebuilt child arguments from explicitly parsed flags and forced daemon mode off. Startup rejects positional arguments.
+
+[`main.go:206`](main.go#L206) · [`main.go:282–293`](main.go#L282-L293)
+
+- **What this is:** Background mode restarts the binary with `-daemon=false` appended to the arguments.
+- **Problem:** Go stops parsing flags at `--` or the first positional argument. An isolated flag test confirmed the child can retain `-daemon=true`.
+- **Fix:** Reject unexpected positional arguments. Reconstruct child arguments from the parsed flags, explicitly disabling daemon mode.
+- **If we skip it:** A malformed invocation can repeatedly spawn processes and consume system resources.
+
+### 3. Empty credential files silently disable authentication — Fixed
+
+**Resolution:** Startup rejects blank credential files and empty passwords. Verified both with the compiled binary.
+
+[`main.go:255–273`](main.go#L255-L273)
+
+- **What this is:** The server reads administrator credentials from configuration, the environment or a file.
+- **Problem:** An empty or whitespace-only credential file leaves authentication disabled. The compiled binary accepted an empty file and proceeded to server startup.
+- **Fix:** Reject empty credential files and empty passwords when authentication is configured.
+- **If we skip it:** A failed credential deployment can leave administration open.
+
+### 4. Failed channel changes still affect the running server — Fixed
+
+**Resolution:** Failed writes restore the previous channel state under the lock. Regression tests cover edits and both deletion routes.
+
+[`http.go:222–278`](http.go#L222-L278)
+
+- **What this is:** Channel edits, individual deletion and bulk deletion update saved state.
+- **Problem:** All three change memory before saving. Forced write failures returned HTTP 500 while leaving memory changed.
+- **Fix:** Build the updated channel list in a separate slice. Save it before replacing the active list.
+- **If we skip it:** Failed changes affect playback immediately. A later successful save can make them permanent.
+
+### 5. Missing channels can occupy tuners indefinitely — Fixed
+
+**Resolution:** Missing services stay in the admin list but leave published lineups, XMLTV and guide sweeps. A 15-second watchdog stops stalled streams. A synthetic missing service returned HTTP 503 after 15 seconds.
+
+[`http.go:72–104`](http.go#L72-L104) · [`http.go:426–465`](http.go#L426-L465)
+
+- **What this is:** Plex receives enabled channels, including those marked Missing.
+- **Problem:** A tuner can receive a valid frequency without finding the requested channel. A synthetic test processed 310,764 bytes over 17 seconds and delivered zero bytes.
+- **Fix:** Add deadlines for first usable output and prolonged signal loss. Exclude missing channels from published lineups.
+- **If we skip it:** A stalled recording can occupy a tuner until the client disconnects.
+
+### 6. Playback can invalidate an entire scan — Fixed
+
+**Resolution:** Interrupted tuning retries while the scan remains active. A fake viewer preempted the initial tune and the scan retried successfully.
+
+[`scan.go:277–279`](scan.go#L277-L279) · [`scan.go:313–338`](scan.go#L313-L338) · [`pool.go:135–143`](pool.go#L135-L143)
+
+- **What this is:** Viewers can take a tuner away from a background scan.
+- **Problem:** Interruption during initial tuning returns `context canceled` as a scan error. A test reproduced this while the parent scan remained active.
+- **Fix:** Retry interrupted tuning when the scan context remains active. Preserve genuine device errors.
+- **If we skip it:** Starting playback at the wrong moment discards otherwise successful scan results.
+
+### 7. Permanent tuner read failures cause endless scanning — Fixed
+
+**Resolution:** Device read failures now end the scan step immediately with the original error. A regression test verifies EOF propagation.
+
+[`scan.go:321–338`](scan.go#L321-L338) · [`pool.go:292–297`](pool.go#L292-L297) · [`pool.go:329–331`](pool.go#L329-L331)
+
+- **What this is:** Interrupted scan steps retry after one second.
+- **Problem:** The scanner treats device read failures like viewer interruptions. A fake tuner that immediately reached the end of its stream produced three attempts in 2.2 seconds.
+- **Fix:** Preserve the session termination reason. Retry viewer interruptions and return persistent device errors after a limited number of retries.
+- **If we skip it:** Scanning can run forever and repeatedly reopen a failing device.
+
+### 8. Guide history grows indefinitely with background sweeps disabled — Fixed
+
+**Resolution:** The five-minute maintenance loop now prunes expired events regardless of sweep settings. Verified by code inspection.
+
+[`main.go:315`](main.go#L315) · [`main.go:333–347`](main.go#L333-L347) · [`epg.go:96–110`](epg.go#L96-L110) · [`epg.go:172`](epg.go#L172)
+
+- **What this is:** The programme guide collects events during normal viewing, even with `epg-interval=0`.
+- **Problem:** Expired events are removed at startup and after background sweeps. With sweeps disabled, old events accumulate until restart.
+- **Fix:** Move periodic pruning into the existing five-minute guide maintenance loop.
+- **If we skip it:** Memory use, guide files and XMLTV responses grow continuously.
+
+### 9. Removed channels can continue emitting stale stream data — Fixed
+
+**Resolution:** The filter clears stale packet identifiers after a complete current table omits the service. A two-section regression test covers partial and complete updates.
+
+[`ts.go:395–427`](ts.go#L395-L427)
+
+- **What this is:** The stream filter reads broadcast tables to select packets belonging to one channel.
+- **Problem:** When an updated programme table removes the selected channel, the filter retains its previous packet identifiers. A synthetic broadcast change reproduced this.
+- **Fix:** Track complete current table versions. Clear the selected channel's filter when a complete replacement omits it.
+- **If we skip it:** Recordings can contain stale or unrelated packets after broadcast changes.
+
+### 10. Release reruns delete unrelated attachments — Fixed
+
+**Resolution:** The workflow parses JSON and selects matching filenames only. A local fixture selected SHA256SUMS and preserved manual.pdf. No release was published.
+
+[`.gitea/workflows/release.yml:53–65`](.gitea/workflows/release.yml#L53-L65)
+
+- **What this is:** The release job replaces previously uploaded binaries.
+- **Problem:** Its text parser selects every attachment ID. A sample release selected both `SHA256SUMS` and an unrelated `manual.pdf`.
+- **Fix:** Parse the response with Python's JSON library. Replace only files whose names match the current build outputs.
+- **If we skip it:** Rerunning a release can permanently remove manually uploaded files.
+
+## Should fix
+
+### 11. Failed transcoding returns an empty success
+
+[`http.go:417–447`](http.go#L417-L447) · [`http.go:526–535`](http.go#L526-L535)
+
+- **What this is:** FFmpeg converts unsupported broadcasts for browser playback.
+- **Problem:** A substitute process that exited immediately produced HTTP `200 OK`, zero output bytes and a broken pipe.
+- **Fix:** Return HTTP 503 when transcoding fails before sending output. Preserve the encoder error.
+- **If we skip it:** Clients receive misleading success responses and poor playback diagnostics.
+
+### 12. Guide saves can overlap and lose updates
+
+[`main.go:72–84`](main.go#L72-L84) · [`main.go:103–111`](main.go#L103-L111) · [`main.go:344`](main.go#L344) · [`main.go:368`](main.go#L368) · [`epg.go:112–124`](epg.go#L112-L124) · [`epg.go:173`](epg.go#L173)
+
+- **What this is:** Periodic maintenance, completed sweeps and shutdown all save the guide.
+- **Problem:** They share `epg.json.tmp`. The guide also clears its pending-save flag before writing succeeds. A forced failure confirmed the next save skips the retry unless another event changes the guide.
+- **Fix:** Serialize guide saves. Restore the pending-save flag after failure.
+- **If we skip it:** Recent guide updates can disappear after write errors or overlapping saves.
+
+### 13. Rescanning removes custom channel names
+
+[`http.go:229–234`](http.go#L229-L234) · [`scan.go:449–455`](scan.go#L449-L455)
+
+- **What this is:** Administrators can rename channels through the API.
+- **Problem:** Rescanning preserves numbers, enabled state and logos. A merge test confirmed it overwrites custom names with broadcast names.
+- **Fix:** Store custom names separately and prefer them in `channelDisplayName`.
+- **If we skip it:** Administrators must repeat their customizations after every scan.
+
+### 14. Slow clients can block channel administration
+
+[`http.go:72–86`](http.go#L72-L86) · [`http.go:196–209`](http.go#L196-L209)
+
+- **What this is:** Several HTTP handlers hold the shared state lock while sending responses.
+- **Problem:** A blocked response prevents channel updates from acquiring the write lock. A deliberately stalled response writer reproduced this.
+- **Fix:** Build response rows under the lock, release it, then call `writeJSON`.
+- **If we skip it:** One slow client can delay unrelated administration requests.
+
+### 15. FFmpeg error output has no memory limit
+
+[`http.go:477–478`](http.go#L477-L478) · [`http.go:531`](http.go#L531)
+
+- **What this is:** The server captures FFmpeg diagnostics for the final stream report.
+- **Problem:** A long-running stream with repeated decoding errors keeps every error in memory.
+- **Fix:** Retain only the last few kilobytes of diagnostics.
+- **If we skip it:** Poor reception can gradually exhaust memory on a Raspberry Pi.
+
+### 16. Browser retry test fails, and CI misses it
+
+[`tests/viewer.test.cjs:38–40`](tests/viewer.test.cjs#L38-L40) · [`tests/viewer.test.cjs:83–99`](tests/viewer.test.cjs#L83-L99) · [`Makefile:18–19`](Makefile#L18-L19)
+
+- **What this is:** Browser tests verify playback recovery.
+- **Problem:** The mock lacks `ErrorDetails.MEDIA_MSE_ERROR`. One of nine JavaScript tests fails. Continuous integration runs only Go tests.
+- **Fix:** Add the missing mock constant and test automatic transcoding retry. Run the JavaScript and Python suites in CI.
+- **If we skip it:** Browser and installer regressions can reach releases unnoticed.
+
+The corrected mock passed all six viewer tests in an isolated run.
+
+### 17. Refreshing channels breaks the active Play/Stop button
+
+[`http.go:833–844`](http.go#L833-L844) · [`web/viewer.js:55–62`](web/viewer.js#L55-L62) · [`web/viewer.js:127–132`](web/viewer.js#L127-L132)
+
+- **What this is:** Logo updates and completed scans rebuild the channel table.
+- **Problem:** Playback tracks the original button object. A browser mock confirmed that clicking the replacement button restarts playback.
+- **Fix:** Track playback by channel ID. Restore the active button state after table refresh.
+- **If we skip it:** Users can accidentally restart a working stream.
+
+## Nice to have
+
+### 18. Skip copying an unchanged guide
+
+[`epg.go:113–124`](epg.go#L113-L124)
+
+- **What this is:** Every scheduled save copies the guide before checking for changes.
+- **Problem:** An unchanged synthetic guide containing 12,000 events required 459 allocations per snapshot.
+- **Fix:** Check `dirty` immediately after acquiring the lock. Return early when unchanged.
+- **If we skip it:** Idle servers perform unnecessary memory allocation every five minutes.
+
+### 19. Remove duplicate logo hashing
+
+[`logos.go:86`](logos.go#L86) · [`logos.go:99`](logos.go#L99) · [`logos.go:122`](logos.go#L122)
+
+- **What this is:** Uploaded images receive filenames derived from their contents.
+- **Problem:** Uploads calculate the same hash twice. `storeLogo` immediately replaces the first result.
+- **Fix:** Delete line 86.
+- **If we skip it:** Every upload performs redundant work.
+
+## Original audit verification
+
+| Check | Result |
+|---|---|
+| Go tests with race detection | Pass |
+| Go statement coverage | 60.3% |
+| Go vet | Pass |
+| JavaScript tests | 8 passed, 1 failed |
+| Python installer tests | 2 passed |
+| Direct Linux amd64 build | Pass |
+| Direct Linux ARMv6 cross-build | Pass |
+| Viewer patch execution | Failed |
+| Temporary Go diagnostic tests | 12 passed, reproducing findings |
+
+The direct builds used existing browser assets. They did not exercise the failing asset generation step. The temporary diagnostics ran outside the checkout and asserted the observed failure conditions.
+
+**Follow-up verification:** Go race tests, Go vet, viewer asset regeneration and both Dolby tests passed. The full browser suite still has the separate mock issue in finding 16.
+
+**Lean:** One redundant line remains in finding 19. Production Go code already uses only the standard library.
+
+**Not checked:** Physical DVB hardware, real reception, Plex integration, live logo providers, real FFmpeg encoding, systemd deployment and release publishing.

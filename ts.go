@@ -379,6 +379,9 @@ type serviceFilter struct {
 	pat, pmt *sectionAssembler
 	patPkt   []byte
 	patCC    uint8
+	tables   sectionSet
+	found    bool
+	media    bool
 }
 
 func newServiceFilter(sid uint16) *serviceFilter {
@@ -386,6 +389,7 @@ func newServiceFilter(sid uint16) *serviceFilter {
 }
 
 func (f *serviceFilter) Filter(in, out []byte) []byte {
+	f.media = false
 	for i := 0; i+tsPacketSize <= len(in); i += tsPacketSize {
 		p := in[i : i+tsPacketSize]
 		if p[0] != 0x47 {
@@ -394,15 +398,25 @@ func (f *serviceFilter) Filter(in, out []byte) []byte {
 		switch pid := tsPID(p); {
 		case pid == pidPAT:
 			f.pat.Push(p, func(s []byte) {
-				if s[0] != 0 {
+				if s[0] != 0 || s[5]&1 == 0 {
 					return
 				}
+				h := parseHeader(s)
+				if f.tables.version != int(h.Version) {
+					f.found = false
+				}
+				f.tables.Add(h)
 				if pmt, ok := parsePAT(s)[f.sid]; ok {
+					f.found = true
 					if pmt != f.pmtPID {
 						f.pmtPID, f.pass = pmt, map[uint16]bool{}
 						f.pmt = newSectionAssembler()
 					}
-					f.patPkt = buildPAT(parseHeader(s).Ext, parseHeader(s).Version, f.sid, pmt)
+					f.patPkt = buildPAT(h.Ext, h.Version, f.sid, pmt)
+				} else if !f.found && f.tables.Complete() {
+					f.patPkt = nil
+					f.pmtPID = 0xffff
+					f.pass = nil
 				}
 			})
 			if tsPUSI(p) && f.patPkt != nil {
@@ -412,17 +426,25 @@ func (f *serviceFilter) Filter(in, out []byte) []byte {
 			}
 		case pid == f.pmtPID:
 			f.pmt.Push(p, func(s []byte) {
-				if s[0] != 2 || parseHeader(s).Ext != f.sid {
+				if s[0] != 2 || s[5]&1 == 0 || parseHeader(s).Ext != f.sid {
 					return
 				}
 				pcr, es := parsePMT(s)
-				f.pass = map[uint16]bool{pcr: true}
+				f.pass = map[uint16]bool{pcr: false} // Clock-only packets do not indicate media progress.
 				for _, e := range es {
 					f.pass[e] = true
+
 				}
 			})
 			out = append(out, p...)
-		case f.pass[pid]:
+		default:
+			media, ok := f.pass[pid]
+			if !ok {
+				continue
+			}
+			if media && tsPayload(p) != nil {
+				f.media = true
+			}
 			out = append(out, p...)
 		}
 	}

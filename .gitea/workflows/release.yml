@@ -50,11 +50,17 @@ jobs:
               -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\",\"draft\":false,\"prerelease\":false}" \
               "$api/releases")
           fi
-          id=$(printf '%s' "$body" | grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2)
-          [ -n "$id" ] || { echo "could not determine release id"; exit 1; }
+          id=$(printf '%s' "$body" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["id"]))')
 
           # Drop assets with the same name so re-runs replace them.
-          for asset in $(printf '%s' "$body" | grep -o '"assets":\[.*' | grep -o '"id":[0-9]*' | cut -d: -f2); do
+          assets=$(printf '%s' "$body" | python3 -c '
+          import json, pathlib, sys
+          names = {pathlib.Path(path).name for path in sys.argv[1:]}
+          for asset in json.load(sys.stdin)["assets"]:
+              if asset["name"] in names:
+                  print(int(asset["id"]))
+          ' dist/*)
+          for asset in $assets; do
             curl -fsS -X DELETE -H "$auth" "$api/releases/$id/assets/$asset"
           done
 

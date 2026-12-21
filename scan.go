@@ -315,7 +315,7 @@ nextMux:
 				diagnostics.Info("no signal lock", "mux", m.String())
 				continue nextMux
 			}
-			if err != nil && !errors.Is(err, ErrNoTuner) {
+			if err != nil && !errors.Is(err, ErrNoTuner) && !errors.Is(err, context.Canceled) {
 				return nil, nil, fmt.Errorf("%s: %w", m, err)
 			}
 			if err == nil {
@@ -324,6 +324,9 @@ nextMux:
 				a.pool.Release(sub)
 				if ctx.Err() != nil {
 					return nil, nil, ctx.Err()
+				}
+				if interrupted && sub.readErr != nil {
+					return nil, nil, fmt.Errorf("%s: read: %w", m, sub.readErr)
 				}
 				if !interrupted {
 					log.Printf("scan %s: %d services", m, len(chans))

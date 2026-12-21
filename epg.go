@@ -169,7 +169,5 @@ func (a *App) epgLoop(ctx context.Context, interval time.Duration) {
 			a.pool.Release(sub)
 			log.Printf("guide: %s, %d events (%+d)", m, a.epg.Count(), a.epg.Count()-before)
 		}
-		a.epg.Prune(time.Now())
-		a.saveEPG()
 	}
 }

@@ -59,6 +59,7 @@ type Sub struct {
 	sess       *session
 	background bool
 	purpose    string
+	readErr    error
 	queueFull  bool // read after C closes
 }
 
@@ -292,6 +293,11 @@ func (s *session) run(prev *session) {
 		n, err := src.Read(buf[len(carry):])
 		if err != nil {
 			if s.ctx.Err() == nil {
+				s.pool.mu.Lock()
+				for sub := range s.subs {
+					sub.readErr = err
+				}
+				s.pool.mu.Unlock()
 				log.Printf("%s on adapter%d: read: %v", s.mux, s.slot.dev.Adapter, err)
 			}
 			break

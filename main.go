@@ -117,7 +117,7 @@ func (a *App) muxes() []Mux {
 	seen := map[string]bool{}
 	var out []Mux
 	for _, c := range a.state.Channels {
-		if c.Enabled && c.Mux.Frequency != 0 && !seen[c.Mux.Key()] {
+		if c.Enabled && !c.Missing && c.Mux.Frequency != 0 && !seen[c.Mux.Key()] {
 			seen[c.Mux.Key()] = true
 			out = append(out, c.Mux)
 		}
@@ -204,6 +204,9 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "TLS private key file (requires -tls-cert)")
 	encoder := flag.String("transcode-encoder", defaultEncoder(), "ffmpeg video encoder for ?transcode=1 (e.g. libx264, h264_v4l2m2m)")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected positional arguments")
+	}
 	if err := loadStartupConfig(flag.CommandLine); err != nil {
 		log.Fatal(err)
 	}
@@ -263,10 +266,13 @@ func main() {
 			log.Fatalf("-auth-file: %v", err)
 		}
 		authPair = strings.TrimSpace(string(b))
+		if authPair == "" {
+			log.Fatal("-auth-file: empty credential")
+		}
 	}
 	if authPair != "" {
 		u, p, ok := strings.Cut(authPair, ":")
-		if !ok || u == "" {
+		if !ok || u == "" || p == "" {
 			log.Fatal("invalid auth credential, want user:password")
 		}
 		a.authUser, a.authPass = u, p
@@ -284,7 +290,13 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		cmd, err := startDaemon(executable, append(os.Args[1:], "-daemon=false"), *data)
+		var args []string
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name != "daemon" {
+				args = append(args, "-"+f.Name+"="+f.Value.String())
+			}
+		})
+		cmd, err := startDaemon(executable, append(args, "-daemon=false"), *data)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -340,7 +352,8 @@ func main() {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
+			case now := <-t.C:
+				a.epg.Prune(now)
 				a.saveEPG()
 			}
 		}

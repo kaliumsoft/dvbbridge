@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,7 @@ func (a *App) handler() http.Handler {
 		defer a.mu.RUnlock()
 		rows := []map[string]any{}
 		for _, c := range a.state.Channels {
-			if c.Enabled && c.Mux.Frequency != 0 {
+			if c.Enabled && !c.Missing && c.Mux.Frequency != 0 {
 				row := map[string]any{"GuideNumber": c.Number, "GuideName": channelDisplayName(c), "URL": a.base + "/stream/" + url.PathEscape(c.ID)}
 				if isHD(c.ServiceType) {
 					row["HD"] = 1
@@ -91,7 +92,7 @@ func (a *App) handler() http.Handler {
 		fmt.Fprintf(&b, "#EXTM3U url-tvg=\"%s/xmltv.xml\"\n", a.base)
 		a.mu.RLock()
 		for _, c := range a.state.Channels {
-			if !c.Enabled || c.Mux.Frequency == 0 {
+			if !c.Enabled || c.Missing || c.Mux.Frequency == 0 {
 				continue
 			}
 			name := attr(channelDisplayName(c))
@@ -149,7 +150,7 @@ func (a *App) handler() http.Handler {
 		a.mu.RLock()
 		enabled := 0
 		for _, c := range a.state.Channels {
-			if c.Enabled {
+			if c.Enabled && !c.Missing && c.Mux.Frequency != 0 {
 				enabled++
 			}
 		}
@@ -226,6 +227,7 @@ func (a *App) handler() http.Handler {
 			if c.ID != r.PathValue("id") {
 				continue
 			}
+			previous := *c
 			if body.Enabled != nil {
 				c.Enabled = *body.Enabled
 			}
@@ -233,6 +235,7 @@ func (a *App) handler() http.Handler {
 				c.Name = strings.TrimSpace(*body.Name)
 			}
 			if err := a.saveStateLocked(); err != nil {
+				*c = previous
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -248,8 +251,10 @@ func (a *App) handler() http.Handler {
 			if a.state.Channels[i].ID != r.PathValue("id") {
 				continue
 			}
-			a.state.Channels = append(a.state.Channels[:i], a.state.Channels[i+1:]...)
+			previous := a.state.Channels
+			a.state.Channels = slices.Delete(slices.Clone(previous), i, i+1)
 			if err := a.saveStateLocked(); err != nil {
+				a.state.Channels = previous
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -261,7 +266,8 @@ func (a *App) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/channels", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		kept := a.state.Channels[:0]
+		previous := a.state.Channels
+		kept := make([]Channel, 0, len(previous))
 		removed := 0
 		for _, c := range a.state.Channels {
 			if c.Missing {
@@ -272,6 +278,7 @@ func (a *App) handler() http.Handler {
 		}
 		a.state.Channels = kept
 		if err := a.saveStateLocked(); err != nil {
+			a.state.Channels = previous
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -402,9 +409,13 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 			c.Name, r.RemoteAddr, reason, time.Since(start).Round(time.Millisecond), bytesIn, bytesOut,
 			firstOutput.Round(time.Millisecond), f.patPkt != nil, len(f.pass) > 0, endErr)
 	}()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	watchdog := time.AfterFunc(15*time.Second, cancel)
+	defer watchdog.Stop()
 	dst := io.Writer(w) // passthrough writes straight to the client
 	if transcode {
-		stdin, stop, err := a.transcodeStream(r.Context(), w, rc, start)
+		stdin, stop, err := a.transcodeStream(ctx, w, rc, start, watchdog)
 		if err != nil {
 			reason, endErr = "transcode_start", err
 			log.Printf("stream %s transcode start failed: %v", c.Name, err)
@@ -417,6 +428,9 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 		defer func() {
 			bo, fo, err := stop()
 			bytesOut, firstOutput = bo, fo
+			if bo == 0 && ctx.Err() != nil && r.Context().Err() == nil {
+				http.Error(w, "no service data", http.StatusServiceUnavailable)
+			}
 			if err != nil && endErr == nil {
 				reason, endErr = "transcode_output", err
 			}
@@ -425,7 +439,14 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 	out := make([]byte, 0, tsPacketSize*400)
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
+			if r.Context().Err() == nil {
+				reason = "signal_timeout"
+				if !transcode && bytesOut == 0 {
+					http.Error(w, "no service data", http.StatusServiceUnavailable)
+				}
+				return
+			}
 			reason, endErr = "request_cancelled", r.Context().Err()
 			return
 		case chunk, ok := <-sub.C:
@@ -437,6 +458,9 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 			}
 			bytesIn += uint64(len(chunk))
 			out = f.Filter(chunk, out[:0])
+			if !transcode && f.media {
+				watchdog.Reset(15 * time.Second)
+			}
 			if len(out) == 0 {
 				continue
 			}
@@ -470,7 +494,7 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 // MSE (mpegts.js) can decode channels that are MPEG-2/HEVC or AC-3. It returns
 // ffmpeg's stdin for the caller to write packets to, and stop() which closes stdin,
 // drains the output pump, and reports bytes delivered to the client and any error.
-func (a *App) transcodeStream(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, start time.Time) (io.WriteCloser, func() (uint64, time.Duration, error), error) {
+func (a *App) transcodeStream(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, start time.Time, watchdog *time.Timer) (io.WriteCloser, func() (uint64, time.Duration, error), error) {
 	cmd := exec.CommandContext(ctx, a.ffmpegPath,
 		"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
 		"-i", "pipe:0", "-c:v", a.encoder, "-c:a", "aac", "-f", "mpegts", "pipe:1")
@@ -505,6 +529,9 @@ func (a *App) transcodeStream(ctx context.Context, w http.ResponseWriter, rc *ht
 					res.firstOutput = time.Since(start)
 				}
 				res.bytesOut += uint64(wn)
+				if wn > 0 {
+					watchdog.Reset(15 * time.Second)
+				}
 				if werr != nil {
 					res.err = werr
 					break
@@ -595,7 +622,7 @@ func (a *App) xmltv(w http.ResponseWriter, r *http.Request) {
 	chans := append([]Channel(nil), a.state.Channels...)
 	a.mu.RUnlock()
 	for _, c := range chans {
-		if !c.Enabled {
+		if !c.Enabled || c.Missing {
 			continue
 		}
 		row := channel{ID: c.ID, Names: []string{channelDisplayName(c), c.Number}, LCN: c.Number}
