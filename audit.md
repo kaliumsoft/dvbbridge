@@ -6,7 +6,7 @@
 
 **Scope:** Working tree at `5451396` on 2026-12-21, including the uncommitted change to `scripts/patch-viewer.py`. Line numbers refer to that snapshot. The audit made no source changes.
 
-**Status (2026-12-21):** Findings 1–10 fixed locally. Findings 11–19 remain open. The original findings and verification results below describe the pre-fix snapshot.
+**Status (2026-12-21):** Findings 1–10 and 16 fixed. Findings 11–15 and 17–19 remain open. The original findings and verification results below describe the pre-fix snapshot.
 
 ## Must fix
 
@@ -167,7 +167,9 @@
 - **Fix:** Retain only the last few kilobytes of diagnostics.
 - **If we skip it:** Poor reception can gradually exhaust memory on a Raspberry Pi.
 
-### 16. Browser retry test fails, and CI misses it
+### 16. Browser retry test fails, and CI misses it — Fixed
+
+**Resolution:** Added the missing mock constant. GitHub Actions runs the JavaScript and Python suites. The automatic transcoding retry still has no test.
 
 [`tests/viewer.test.cjs:38–40`](tests/viewer.test.cjs#L38-L40) · [`tests/viewer.test.cjs:83–99`](tests/viewer.test.cjs#L83-L99) · [`Makefile:18–19`](Makefile#L18-L19)
 

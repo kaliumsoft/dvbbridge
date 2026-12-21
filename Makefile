@@ -25,8 +25,8 @@ tarball: export GOOS = linux
 tarball: export GOARCH = amd64
 tarball: build rpi1
 	mkdir -p dist
-	tar -czf dist/dvbbridge-linux-amd64.tar.gz dvbbridge install.sh dvbbridge.service README.md examples/dvbbridge.cfg web/mpegts.LICENSE
-	tar -czf dist/dvbbridge-linux-armv6.tar.gz --transform='s,^dvbbridge-rpi1$$,dvbbridge,' dvbbridge-rpi1 install.sh dvbbridge.service README.md examples/dvbbridge.cfg web/mpegts.LICENSE
+	tar -czf dist/dvbbridge-linux-amd64.tar.gz dvbbridge install.sh dvbbridge.service README.md LICENSE examples/dvbbridge.cfg web/mpegts.LICENSE
+	tar -czf dist/dvbbridge-linux-armv6.tar.gz --transform='s,^dvbbridge-rpi1$$,dvbbridge,' dvbbridge-rpi1 install.sh dvbbridge.service README.md LICENSE examples/dvbbridge.cfg web/mpegts.LICENSE
 
 clean:
 	rm -f dvbbridge dvbbridge-rpi1 web/mpegts.js web/mpegts.LICENSE
