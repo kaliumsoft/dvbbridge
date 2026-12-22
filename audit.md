@@ -6,7 +6,7 @@
 
 **Scope:** Working tree at `5451396` on 2026-12-21, including the uncommitted change to `scripts/patch-viewer.py`. Line numbers refer to that snapshot. The audit made no source changes.
 
-**Status (2026-12-21):** Findings 1–10 and 16 fixed. Findings 11–15 and 17–19 remain open. The original findings and verification results below describe the pre-fix snapshot.
+**Status (2026-12-22):** All findings fixed except 13, which is deferred: renaming exists only in the API. The original findings and verification results below describe the pre-fix snapshot.
 
 ## Must fix
 
@@ -122,7 +122,9 @@
 
 ## Should fix
 
-### 11. Failed transcoding returns an empty success
+### 11. Failed transcoding returns an empty success — Fixed
+
+**Resolution:** Failed transcoding returns HTTP 503 and records FFmpeg's own error. Tested with a substitute process, not real encoding.
 
 [`http.go:417–447`](http.go#L417-L447) · [`http.go:526–535`](http.go#L526-L535)
 
@@ -131,7 +133,9 @@
 - **Fix:** Return HTTP 503 when transcoding fails before sending output. Preserve the encoder error.
 - **If we skip it:** Clients receive misleading success responses and poor playback diagnostics.
 
-### 12. Guide saves can overlap and lose updates
+### 12. Guide saves can overlap and lose updates — Fixed
+
+**Resolution:** Guide saves are serialized, and a failed save is retried. A regression test covers the retry.
 
 [`main.go:72–84`](main.go#L72-L84) · [`main.go:103–111`](main.go#L103-L111) · [`main.go:344`](main.go#L344) · [`main.go:368`](main.go#L368) · [`epg.go:112–124`](epg.go#L112-L124) · [`epg.go:173`](epg.go#L173)
 
@@ -149,7 +153,9 @@
 - **Fix:** Store custom names separately and prefer them in `channelDisplayName`.
 - **If we skip it:** Administrators must repeat their customizations after every scan.
 
-### 14. Slow clients can block channel administration
+### 14. Slow clients can block channel administration — Fixed
+
+**Resolution:** Channel responses are written after releasing the state lock. A regression test covers each route. Short error messages are still written under the lock; they fit in the server's buffer.
 
 [`http.go:72–86`](http.go#L72-L86) · [`http.go:196–209`](http.go#L196-L209)
 
@@ -158,7 +164,9 @@
 - **Fix:** Build response rows under the lock, release it, then call `writeJSON`.
 - **If we skip it:** One slow client can delay unrelated administration requests.
 
-### 15. FFmpeg error output has no memory limit
+### 15. FFmpeg error output has no memory limit — Fixed
+
+**Resolution:** Only the last 4 KiB of FFmpeg diagnostics is kept.
 
 [`http.go:477–478`](http.go#L477-L478) · [`http.go:531`](http.go#L531)
 
@@ -169,7 +177,7 @@
 
 ### 16. Browser retry test fails, and CI misses it — Fixed
 
-**Resolution:** Added the missing mock constant. GitHub Actions runs the JavaScript and Python suites. The automatic transcoding retry still has no test.
+**Resolution:** Added the missing mock constant. GitHub Actions runs the JavaScript and Python suites. Finding 17 added the automatic transcoding retry test.
 
 [`tests/viewer.test.cjs:38–40`](tests/viewer.test.cjs#L38-L40) · [`tests/viewer.test.cjs:83–99`](tests/viewer.test.cjs#L83-L99) · [`Makefile:18–19`](Makefile#L18-L19)
 
@@ -180,7 +188,9 @@
 
 The corrected mock passed all six viewer tests in an isolated run.
 
-### 17. Refreshing channels breaks the active Play/Stop button
+### 17. Refreshing channels breaks the active Play/Stop button — Fixed
+
+**Resolution:** Playback follows the channel to its new button after a table refresh. The browser test also covers automatic transcoding retry.
 
 [`http.go:833–844`](http.go#L833-L844) · [`web/viewer.js:55–62`](web/viewer.js#L55-L62) · [`web/viewer.js:127–132`](web/viewer.js#L127-L132)
 
@@ -191,7 +201,9 @@ The corrected mock passed all six viewer tests in an isolated run.
 
 ## Nice to have
 
-### 18. Skip copying an unchanged guide
+### 18. Skip copying an unchanged guide — Fixed
+
+**Resolution:** An unchanged guide is no longer copied.
 
 [`epg.go:113–124`](epg.go#L113-L124)
 
@@ -200,7 +212,9 @@ The corrected mock passed all six viewer tests in an isolated run.
 - **Fix:** Check `dirty` immediately after acquiring the lock. Return early when unchanged.
 - **If we skip it:** Idle servers perform unnecessary memory allocation every five minutes.
 
-### 19. Remove duplicate logo hashing
+### 19. Remove duplicate logo hashing — Fixed
+
+**Resolution:** Removed the redundant hash.
 
 [`logos.go:86`](logos.go#L86) · [`logos.go:99`](logos.go#L99) · [`logos.go:122`](logos.go#L122)
 
@@ -227,6 +241,6 @@ The direct builds used existing browser assets. They did not exercise the failin
 
 **Follow-up verification:** Go race tests, Go vet, viewer asset regeneration and both Dolby tests passed. The full browser suite still has the separate mock issue in finding 16.
 
-**Lean:** One redundant line remains in finding 19. Production Go code already uses only the standard library.
+**Lean:** Production Go code already uses only the standard library.
 
 **Not checked:** Physical DVB hardware, real reception, Plex integration, live logo providers, real FFmpeg encoding, systemd deployment and release publishing.

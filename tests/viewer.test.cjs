@@ -116,3 +116,26 @@ for (const clipboard of [false, true]) test(`copy stream URL directly with Clipb
  assert.match(nodes['#viewer-audio'].textContent, /cannot decode.*ec-3/);
  assert.equal(button.textContent, 'Stop');
  });
+
+test('playback follows the channel when the table is rebuilt', () => {
+ const {calls, nodes, button, click, playerEvents} = setup();
+ const rebuild = () => {
+  const fresh = {...button, textContent: 'Play', dataset: {...button.dataset}};
+  nodes['#chans'].querySelectorAll = () => [{dataset: {play: '/stream/other'}}, fresh];
+  nodes['#chans'].listeners.refresh();
+  return fresh;
+ };
+ click(button, 'button[data-play]');
+ const second = rebuild();
+ assert.equal(second.textContent, 'Stop');
+ playerEvents.error('MediaError', 'MediaMSEError');
+ assert.equal(second.textContent, 'Stop');
+ assert.equal(calls.filter(c => c === 'create').length, 2);
+ click(second, 'button[data-play]');
+ assert.equal(second.textContent, 'Play');
+ assert.equal(calls.filter(c => c === 'create').length, 2);
+ const third = rebuild();
+ assert.equal(third.textContent, 'Play');
+ nodes['#viewer-play'].listeners.click();
+ assert.equal(third.textContent, 'Stop');
+});

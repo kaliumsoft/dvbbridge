@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
           cache: false # no module dependencies, so no go.sum to key on
       - run: make viewer-assets
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"

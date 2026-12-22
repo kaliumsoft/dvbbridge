@@ -15,7 +15,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: stable
 
       # web/mpegts.js is gitignored but embedded via //go:embed web/*.
       - name: Fetch viewer assets
