@@ -43,3 +43,12 @@ vendor/
 
 # Tooling state
 .omc/
+
+FINDINGS-DETAIL.md
+REPORT.md
+deep-audit-report.md
+findings.json
+graphify-out/
+node_modules/
+package-lock.json
+package.json
