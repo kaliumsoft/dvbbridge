@@ -1,7 +1,7 @@
 # DVB Bridge
 
 [![CI](https://github.com/mbartsch/dvbbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/mbartsch/dvbbridge/actions/workflows/ci.yml)
-[Website](https://mbartsch.github.io/dvbbridge/)
+[Website](https://kaliumsoft.dev/dvbbridge/)
 
 Turns a local DVB-T/T2 USB tuner (built for the Hauppauge WinTV-dualHD) into an
 HDHomeRun-compatible network tuner for Plex, targeting Spanish DTT. It replaces
