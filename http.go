@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -19,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -72,7 +72,6 @@ func (a *App) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /lineup.json", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
-		defer a.mu.RUnlock()
 		rows := []map[string]any{}
 		for _, c := range a.state.Channels {
 			if c.Enabled && !c.Missing && c.Mux.Frequency != 0 {
@@ -83,6 +82,7 @@ func (a *App) handler() http.Handler {
 				rows = append(rows, row)
 			}
 		}
+		a.mu.RUnlock()
 		writeJSON(w, 200, rows)
 	})
 	// M3U playlist for IPTV players (VLC, Kodi, TiviMate); tvg-id matches the XMLTV channel id.
@@ -195,17 +195,17 @@ func (a *App) handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/channels", func(w http.ResponseWriter, r *http.Request) {
-		a.mu.RLock()
-		defer a.mu.RUnlock()
 		type channelRow struct {
 			Channel
 			DisplayName string `json:"displayName"`
 			Radio       bool   `json:"radio"`
 		}
+		a.mu.RLock()
 		rows := make([]channelRow, 0, len(a.state.Channels))
 		for _, c := range a.state.Channels {
 			rows = append(rows, channelRow{Channel: c, DisplayName: channelDisplayName(c), Radio: isRadio(c.ServiceType)})
 		}
+		a.mu.RUnlock()
 		writeJSON(w, 200, rows)
 	})
 	mux.HandleFunc("PATCH /api/channels/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +221,8 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		a.mu.Lock()
-		defer a.mu.Unlock()
+		unlock := sync.OnceFunc(a.mu.Unlock)
+		defer unlock()
 		for i := range a.state.Channels {
 			c := &a.state.Channels[i]
 			if c.ID != r.PathValue("id") {
@@ -239,7 +240,9 @@ func (a *App) handler() http.Handler {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			writeJSON(w, 200, c)
+			saved := *c
+			unlock()
+			writeJSON(w, 200, saved)
 			return
 		}
 		http.NotFound(w, r)
@@ -265,7 +268,8 @@ func (a *App) handler() http.Handler {
 	})
 	mux.HandleFunc("DELETE /api/channels", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
-		defer a.mu.Unlock()
+		unlock := sync.OnceFunc(a.mu.Unlock)
+		defer unlock()
 		previous := a.state.Channels
 		kept := make([]Channel, 0, len(previous))
 		removed := 0
@@ -282,6 +286,7 @@ func (a *App) handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		unlock()
 		writeJSON(w, 200, map[string]int{"removed": removed})
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +359,9 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 	start := time.Now()
 	result := streamResult{Channel: channelDisplayName(c)}
 	defer func() {
+		if r.Method == http.MethodHead {
+			return
+		}
 		a.mu.Lock()
 		result.EndedAt = time.Now()
 		result.DurationMS = result.EndedAt.Sub(start).Milliseconds()
@@ -369,6 +377,12 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 	if transcode && a.ffmpegPath == "" {
 		result.Reason = "transcode_unavailable"
 		http.Error(w, "transcoding requested but ffmpeg is not installed", http.StatusNotImplemented)
+		return
+	}
+	// GET routes also match HEAD, whose discarded body would hold a tuner indefinitely.
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.Header().Set("Cache-Control", "no-cache")
 		return
 	}
 	sub, err := a.pool.Acquire(r.Context(), c.Mux, "stream", 5*time.Second)
@@ -428,10 +442,15 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 		defer func() {
 			bo, fo, err := stop()
 			bytesOut, firstOutput = bo, fo
-			if bo == 0 && ctx.Err() != nil && r.Context().Err() == nil {
-				http.Error(w, "no service data", http.StatusServiceUnavailable)
+			if bo == 0 && r.Context().Err() == nil {
+				message := "transcoding failed"
+				if ctx.Err() != nil {
+					message = "no service data"
+				}
+				http.Error(w, message, http.StatusServiceUnavailable)
 			}
-			if err != nil && endErr == nil {
+			// A failed encoder breaks its input pipe; report the encoder's own error.
+			if err != nil && (endErr == nil || reason == "transcode_input") {
 				reason, endErr = "transcode_output", err
 			}
 		}()
@@ -489,6 +508,15 @@ func (a *App) serveStream(w http.ResponseWriter, r *http.Request, c Channel) {
 	}
 }
 
+// tailBuffer keeps the last 4 KiB written, so long streams cannot exhaust memory.
+type tailBuffer []byte
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	*b = append(*b, p...)
+	*b = append((*b)[:0], (*b)[max(0, len(*b)-4096):]...)
+	return len(p), nil
+}
+
 // transcodeStream launches ffmpeg reading the filtered single-program TS on stdin
 // and re-encoding its video to H.264 and audio to AAC, still as MPEG-TS, so browser
 // MSE (mpegts.js) can decode channels that are MPEG-2/HEVC or AC-3. It returns
@@ -498,7 +526,7 @@ func (a *App) transcodeStream(ctx context.Context, w http.ResponseWriter, rc *ht
 	cmd := exec.CommandContext(ctx, a.ffmpegPath,
 		"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
 		"-i", "pipe:0", "-c:v", a.encoder, "-c:a", "aac", "-f", "mpegts", "pipe:1")
-	var errBuf bytes.Buffer
+	var errBuf tailBuffer
 	cmd.Stderr = &errBuf
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -555,7 +583,7 @@ func (a *App) transcodeStream(ctx context.Context, w http.ResponseWriter, rc *ht
 		res := <-done
 		werr := cmd.Wait()
 		if res.err == nil && werr != nil && ctx.Err() == nil { // ignore kills from client disconnect
-			res.err = fmt.Errorf("ffmpeg (%s): %v: %s", a.encoder, werr, strings.TrimSpace(errBuf.String()))
+			res.err = fmt.Errorf("ffmpeg (%s): %v: %s", a.encoder, werr, strings.TrimSpace(string(errBuf)))
 		}
 		return res.bytesOut, res.firstOutput, res.err
 	}
@@ -785,8 +813,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:point
   <p role="status"></p>
   <p id="viewer-audio" class="mut" aria-live="polite"></p>
   <div class="viewer-controls">
-   <button type="button" id="viewer-play" disabled><svg class="ico"><use href="#i-play"/></svg>Play</button>
-   <button type="button" id="viewer-stop" class="secondary" disabled><svg class="ico"><use href="#i-stop"/></svg>Stop</button>
+   <button type="button" id="viewer-play" disabled title="Choose a channel first"><svg class="ico"><use href="#i-play"/></svg>Play</button>
+   <button type="button" id="viewer-stop" class="secondary" disabled title="Nothing is playing"><svg class="ico"><use href="#i-stop"/></svg>Stop</button>
    <button type="button" id="viewer-copy" class="secondary">Copy stream URL</button>
    <a target="_blank" rel="noopener">Raw stream</a>
   </div>
@@ -843,6 +871,7 @@ async function status(){
   const disconnects=t?t.queueDisconnects:'—';
   return '<tr><td>adapter'+d.adapter+'/frontend'+d.frontend+'</td><td>'+esc(d.name||'')+'</td><td>'+st+'</td><td>'+esc(uses)+'</td><td>'+esc(signalText(t))+'</td><td>'+input+'</td><td>'+queue+'</td><td>'+disconnects+'</td><td>'+action+'</td></tr>'}).join(''):'<tr><td colspan=9>No tuner found. Attach the device and restart.</td></tr>');
  $('#scan').disabled=s.scan.running||!s.tuners.length;
+ $('#scan').title=s.scan.running?'A scan is already running':s.tuners.length?'':'No usable tuner found';
  $('#scanst').textContent=s.scan.running?'scanning… '+s.scan.progress+'% · '+s.scan.found+' found':(s.scan.error||(s.scan.total?'Last scan: '+s.scan.added+' new · '+s.scan.missing+' missing · '+s.scan.total+' channels':''));
  $('#summary').textContent=s.enabled+' of '+s.channels+' channels sent to Plex · '+s.guideEvents+' guide events';
  return s.scan.running}
@@ -868,10 +897,18 @@ async function chans(){
   (c.logo?'<button type="button" class="secondary" data-remove-logo="'+esc(c.id)+'"><svg class="ico"><use href="#i-trash"/></svg>Remove logo</button>':'')+
   '<button type="button" class="secondary" data-copy="/stream/'+encodeURIComponent(c.id)+'">Copy stream URL</button>'+
   '<button type="button" class="secondary" data-del="'+esc(c.id)+'"><svg class="ico"><use href="#i-trash"/></svg>Delete</button></div></td></tr>').join('');
- filterChannels()}
+ filterChannels();
+ $('#chans').dispatchEvent(new Event('refresh'))}
 $('#chans').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(b&&confirm('Delete this channel? A rescan re-adds it if still broadcast.'))fetch('/api/channels/'+encodeURIComponent(b.dataset.del),{method:'DELETE'}).then(r=>r.ok?chans():r.text().then(t=>alert(t)))});
 $('#del-missing').addEventListener('click',()=>{if(confirm('Remove all channels flagged Missing? A rescan re-adds any still broadcast.'))fetch('/api/channels',{method:'DELETE'}).then(r=>r.ok?chans():r.text().then(t=>alert(t)))});
-$('#chans').addEventListener('change',e=>{const id=e.target.dataset.id;if(id)fetch('/api/channels/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})}).then(status)});
+$('#chans').addEventListener('change',async e=>{
+ const box=e.target,id=box.dataset.id;if(!id)return;
+ try{
+  const response=await fetch('/api/channels/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:box.checked})});
+  if(!response.ok)throw new Error(await response.text());
+  status().catch(()=>{});
+ }catch(error){box.checked=!box.checked;alert('Channel not updated: '+error.message)}
+});
 async function updateLogo(id,file){
  const status=$('#logo-status');status.textContent='Saving logo…';
  try{
@@ -882,7 +919,7 @@ async function updateLogo(id,file){
  }catch(error){status.textContent=error.message}
 }
 $('#chans').addEventListener('change',e=>{if(e.target.dataset.logo&&e.target.files[0])updateLogo(e.target.dataset.logo,e.target.files[0])});
-$('#chans').addEventListener('click',e=>{if(e.target.dataset.removeLogo)updateLogo(e.target.dataset.removeLogo)});
+$('#chans').addEventListener('click',e=>{const b=e.target.closest('[data-remove-logo]');if(b&&confirm('Remove this logo? To restore it, upload it again.'))updateLogo(b.dataset.removeLogo)});
 $('#find-logos').onclick=async()=>{
  const button=$('#find-logos'),status=$('#logo-status');button.disabled=true;
  status.textContent='Finding logos using iptv-org, then picons… This can take up to two minutes.';

@@ -29,7 +29,9 @@
    session.button.setAttribute('aria-pressed', 'false');
   }
   stop.disabled = true;
+  stop.title = 'Nothing is playing';
   retry.disabled = !selected;
+  retry.title = selected ? '' : 'Choose a channel first';
   status.textContent = message;
  }
 
@@ -57,9 +59,11 @@
   const src = transcode ? link.href + '?transcode=1' : link.href;
   active = session;
   retry.disabled = true;
+  retry.title = 'Already playing';
   button.textContent = 'Stop';
   button.setAttribute('aria-pressed', 'true');
   stop.disabled = false;
+  stop.title = '';
   status.textContent = 'Connecting…';
   const fail = message => {
    if (active === session) finish(message + ' You can open the raw stream in VLC.');
@@ -100,7 +104,7 @@
      // the server to transcode to H.264/AAC. If that also fails (e.g. no ffmpeg), give up.
      if (!transcode && detail === ts.ErrorDetails.MEDIA_MSE_ERROR) {
       status.textContent = 'Switching to server transcoding…';
-      play(button, true);
+      play(session.button, true);
       return;
      }
      const code = info?.code;
@@ -124,7 +128,19 @@
   }
  }
 
- document.querySelector('#chans').addEventListener('click', event => {
+ const table = document.querySelector('#chans');
+ // Scans and logo changes rebuild the table; follow the channel to its new button.
+ table.addEventListener('refresh', () => {
+  const button = selected && [...table.querySelectorAll('button[data-play]')].find(b => b.dataset.play === selected.dataset.play);
+  if (!button) return;
+  selected = button;
+  if (active) {
+   active.button = button;
+   button.textContent = 'Stop';
+   button.setAttribute('aria-pressed', 'true');
+  }
+ });
+ table.addEventListener('click', event => {
   const button = event.target.closest('button[data-play]');
   if (button) {
    if (active?.button === button) finish('Stopped. Press Play to retry.');

@@ -12,10 +12,10 @@ test('channel search combines with TV/radio and survives refresh', async () => {
   {dataset: {search: '1000 news tv', radio: 'false'}},
   {dataset: {search: '2000 news radio', radio: 'true'}},
  ];
- const table = {querySelectorAll: () => rows};
+ const table = {querySelectorAll: () => rows, dispatchEvent() {}};
  const empty = {};
  const nodes = {'#channel-search': input, '#channel-type': type, '#chans': table, '#channel-empty': empty};
- const context = vm.createContext({$: s => nodes[s], esc: String, fetch: async () => ({json: async () => []})});
+ const context = vm.createContext({$: s => nodes[s], esc: String, Event, fetch: async () => ({json: async () => []})});
  vm.runInContext(source.slice(source.indexOf('function filterChannels(){'), source.indexOf("$('#chans').addEventListener('click'")), context);
  input.value = '  NEWS  ';
  listeners.input();
@@ -35,4 +35,24 @@ test('channel search combines with TV/radio and survives refresh', async () => {
  input.value = '';
  listeners.input();
  assert.ok(rows.every(row => !row.hidden));
+});
+
+test('a failed Plex toggle is reported and reverted', async () => {
+ const source = fs.readFileSync('http.go', 'utf8');
+ let change, ok = false;
+ const alerts = [];
+ const context = vm.createContext({
+  $: () => ({addEventListener: (event, fn) => change = fn}), alert: text => alerts.push(text), status: async () => {},
+  fetch: async () => ({ok, text: async () => 'disk full'}),
+ });
+ vm.runInContext(source.slice(source.indexOf("$('#chans').addEventListener('change'"), source.indexOf('async function updateLogo')), context);
+ const target = {checked: true, dataset: {id: '1.2.3'}};
+ await change({target});
+ assert.equal(target.checked, false);
+ assert.match(alerts[0], /disk full/);
+ ok = true;
+ target.checked = true;
+ await change({target});
+ assert.equal(target.checked, true);
+ assert.equal(alerts.length, 1);
 });

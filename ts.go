@@ -433,8 +433,8 @@ func (f *serviceFilter) Filter(in, out []byte) []byte {
 				f.pass = map[uint16]bool{pcr: false} // Clock-only packets do not indicate media progress.
 				for _, e := range es {
 					f.pass[e] = true
-
 				}
+				delete(f.pass, 0x1fff) // null packets; as a PCR PID it means "no PCR"
 			})
 			out = append(out, p...)
 		default:

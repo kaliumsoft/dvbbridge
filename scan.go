@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -313,6 +314,10 @@ nextMux:
 			sub, err := a.pool.Acquire(ctx, m, "scan", 2500*time.Millisecond)
 			if errors.Is(err, errNoLock) {
 				diagnostics.Info("no signal lock", "mux", m.String())
+				continue nextMux
+			}
+			if m.System == "DVB-T2" && errors.Is(err, syscall.EINVAL) {
+				log.Printf("scan: skipping %s, tuner may not support DVB-T2: %v", m, err)
 				continue nextMux
 			}
 			if err != nil && !errors.Is(err, ErrNoTuner) && !errors.Is(err, context.Canceled) {

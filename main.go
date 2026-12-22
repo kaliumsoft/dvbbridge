@@ -40,6 +40,7 @@ type State struct {
 
 type App struct {
 	logoDiscovery   sync.Mutex
+	epgSave         sync.Mutex // serializes guide saves, which share a temporary file
 	mu              sync.RWMutex
 	state           State
 	base            string
@@ -78,7 +79,15 @@ func writeFileAtomic(path string, v any) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync() // a power cut must not leave an empty file after the rename
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -101,11 +110,14 @@ func (a *App) saveStateLocked() error {
 }
 
 func (a *App) saveEPG() {
+	a.epgSave.Lock()
+	defer a.epgSave.Unlock()
 	snap, dirty := a.epg.Snapshot()
 	if !dirty {
 		return
 	}
 	if err := writeFileAtomic(filepath.Join(a.dataDir, "epg.json"), snap); err != nil {
+		a.epg.MarkDirty()
 		log.Printf("save guide: %v", err)
 	}
 }

@@ -109,19 +109,29 @@ func (e *EPG) Prune(now time.Time) {
 	}
 }
 
-// Snapshot returns a copy for saving and clears the dirty flag.
+// Snapshot returns a copy for saving and clears the dirty flag, or nil and
+// false when nothing changed.
 func (e *EPG) Snapshot() (map[string][]Event, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.dirty {
+		return nil, false
+	}
 	out := map[string][]Event{}
 	for key, m := range e.events {
 		for _, ev := range m {
 			out[key] = append(out[key], ev)
 		}
 	}
-	dirty := e.dirty
 	e.dirty = false
-	return out, dirty
+	return out, true
+}
+
+// MarkDirty makes the next save retry after a failed write.
+func (e *EPG) MarkDirty() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dirty = true
 }
 
 func (e *EPG) Load(data map[string][]Event) {
@@ -143,7 +153,11 @@ func (a *App) epgLoop(ctx context.Context, interval time.Duration) {
 		case <-time.After(wait):
 		}
 		wait = interval
-		for _, m := range a.muxes() {
+		muxes := a.muxes()
+		if len(muxes) == 0 { // no channels yet; sweep soon after the first scan
+			wait = min(interval, time.Minute)
+		}
+		for _, m := range muxes {
 			if ctx.Err() != nil {
 				return
 			}

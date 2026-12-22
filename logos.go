@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 )
 
 var logoName = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -83,12 +84,12 @@ func (a *App) updateLogo(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid image", 400)
 			return
 		}
-		logo = fmt.Sprintf("/logos/%x", sha256.Sum256(data))
 	} else if !requireJSON(w, r) {
 		return
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	unlock := sync.OnceFunc(a.mu.Unlock)
+	defer unlock()
 	for i := range a.state.Channels {
 		c := &a.state.Channels[i]
 		if c.ID != r.PathValue("id") {
@@ -111,7 +112,9 @@ func (a *App) updateLogo(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		writeJSON(w, 200, c)
+		saved := *c
+		unlock()
+		writeJSON(w, 200, saved)
 		return
 	}
 	http.NotFound(w, r)

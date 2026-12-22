@@ -33,6 +33,7 @@ type slot struct {
 	dev              Device
 	sess             *session
 	queueDisconnects uint64
+	failed           bool // the last open or tune hit a device error
 }
 
 type session struct {
@@ -111,24 +112,27 @@ func (p *Pool) sessionFor(m Mux, background bool, lockTimeout time.Duration) *se
 		}
 	}
 	var target *slot
-	pick := func(ok func(*session) bool) {
-		for _, sl := range p.slots {
-			if target == nil && ok(sl.sess) {
-				target = sl
-			}
-		}
-	}
-	pick(func(s *session) bool { return s == nil || s.ctx.Err() != nil })
-	pick(func(s *session) bool { return len(s.subs) == 0 }) // lingering
-	if !background {
-		pick(func(s *session) bool {
-			for sub := range s.subs {
-				if !sub.background {
-					return false
+	// Try tuners whose last open failed only when no other tuner can serve.
+	for _, failed := range []bool{false, true} {
+		pick := func(ok func(*session) bool) {
+			for _, sl := range p.slots {
+				if target == nil && sl.failed == failed && ok(sl.sess) {
+					target = sl
 				}
 			}
-			return true
-		})
+		}
+		pick(func(s *session) bool { return s == nil || s.ctx.Err() != nil })
+		pick(func(s *session) bool { return len(s.subs) == 0 }) // lingering
+		if !background {
+			pick(func(s *session) bool {
+				for sub := range s.subs {
+					if !sub.background {
+						return false
+					}
+				}
+				return true
+			})
+		}
 	}
 	if target == nil {
 		return nil
@@ -245,6 +249,11 @@ func (s *session) run(prev *session) {
 		<-prev.done // the device must be released before reopening it
 	}
 	src, err := s.pool.tune(s.ctx, s.slot.dev, s.mux, s.lockTimeout)
+	if s.ctx.Err() == nil {
+		s.pool.mu.Lock()
+		s.slot.failed = err != nil && !errors.Is(err, errNoLock)
+		s.pool.mu.Unlock()
+	}
 	if err != nil {
 		s.err = err
 		s.cancel()
