@@ -1,6 +1,6 @@
 # DVB Bridge
 
-[![CI](https://github.com/mbartsch/dvbbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/mbartsch/dvbbridge/actions/workflows/ci.yml)
+[![CI](https://github.com/kaliumsoft/dvbbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/kaliumsoft/dvbbridge/actions/workflows/ci.yml)
 [Website](https://kaliumsoft.dev/dvbbridge/)
 
 Turns a local DVB-T/T2 USB tuner (built for the Hauppauge WinTV-dualHD) into an
@@ -27,7 +27,7 @@ The process needs read/write access to its DVB devices.
 From a source checkout:
 
 ```sh
-git clone https://github.com/mbartsch/dvbbridge.git
+git clone https://github.com/kaliumsoft/dvbbridge.git
 cd dvbbridge
 make build
 ./dvbbridge -base-url http://192.168.1.10:5004

@@ -1,3 +1,3 @@
 # Project website
 
-Edit the public project website in [`site/dvbbridge/` in `kaliumsoft/website`](https://github.com/kaliumsoft/website/tree/main/site/dvbbridge). With sibling checkouts, use `../kaliumsoft/site/dvbbridge/`. The site is published at https://kaliumsoft.dev/dvbbridge/.
+Edit the public project website in [`site/dvbbridge/` in `kaliumsoft/.github`](https://github.com/kaliumsoft/.github/tree/main/site/dvbbridge). With sibling checkouts, use `../dot_github/site/dvbbridge/`. The site is published at https://kaliumsoft.dev/dvbbridge/.
