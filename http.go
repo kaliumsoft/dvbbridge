@@ -698,15 +698,15 @@ const indexHTML = `<!doctype html><html lang="en"><meta charset="utf-8"><meta na
 <style>
 *{box-sizing:border-box}
 :root{
---bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f5;--fg:#111827;--mut:#5b6472;--line:#e3e6ea;
---acc:#2563eb;--acc-fg:#fff;
---ok:#15803d;--ok-bg:#e7f6ec;--warn:#b45309;--warn-bg:#fdf2e3;--err:#b91c1c;
+--bg:#efe4fc;--surface:#fbf8ff;--surface-2:#e9ddf9;--fg:#17122b;--mut:#5a5075;--line:#d3c2ec;
+--acc:#2233a6;--acc-fg:#fff;
+--ok:#146c37;--ok-bg:#dcf3e4;--warn:#8f4300;--warn-bg:#fdeccf;--err:#b3172b;
 --radius:14px;--radius-sm:10px;
---shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.07)
+--shadow:0 1px 2px rgba(23,18,43,.06),0 1px 3px rgba(23,18,43,.07)
 }
 @media (prefers-color-scheme:dark){:root{
---bg:#0f172a;--surface:#1b2336;--surface-2:#232d44;--fg:#f1f5f9;--mut:#94a3b8;--line:#2c3850;
---acc:#60a5fa;--acc-fg:#0b1220;
+--bg:#0e0a1d;--surface:#17122b;--surface-2:#2b2348;--fg:#efe4fc;--mut:#b8afd1;--line:#453b66;
+--acc:#c9a4f4;--acc-fg:#17122b;
 --ok:#4ade80;--ok-bg:#12301f;--warn:#fbbf24;--warn-bg:#352709;--err:#f87171;
 --shadow:0 1px 2px rgba(0,0,0,.35),0 2px 10px rgba(0,0,0,.25)
 }}
