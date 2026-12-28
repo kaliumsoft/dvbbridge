@@ -5,6 +5,8 @@ import (
 	"image"
 	"image/png"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -78,5 +80,37 @@ func TestChannelLogo(t *testing.T) {
 	}
 	if w := request("PUT", "/api/channels/missing/logo", "image/png", b.Bytes()); w.Code != 404 {
 		t.Fatal("unknown channel", w.Code)
+	}
+}
+
+// Finding 21: Content-Type parameters must be parsed, not rejected with 415.
+func TestLogoContentTypeWithParameters(t *testing.T) {
+	a := testApp(t)
+	a.state.Channels = []Channel{{ID: "1.2.3", Name: "TV", Enabled: true}}
+	h := a.handler()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("PUT", "/api/channels/1.2.3/logo", bytes.NewReader(b.Bytes()))
+	r.Header.Set("Content-Type", "image/png; charset=binary")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("content type with parameters: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Finding 20: storeLogo must durably write the exact bytes (fsync before rename).
+func TestStoreLogoDurable(t *testing.T) {
+	a := testApp(t)
+	data := []byte("logo-bytes")
+	logo, err := a.storeLogo(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(a.dataDir, "logos", filepath.Base(logo)))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("stored logo mismatch: %v %v", err, got)
 	}
 }

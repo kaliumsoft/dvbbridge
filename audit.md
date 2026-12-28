@@ -244,3 +244,115 @@ The direct builds used existing browser assets. They did not exercise the failin
 **Lean:** Production Go code already uses only the standard library.
 
 **Not checked:** Physical DVB hardware, real reception, Plex integration, live logo providers, real FFmpeg encoding, systemd deployment and release publishing.
+
+---
+
+## Follow-up review (2026-12-28, HEAD `e54e270`)
+
+`go vet ./...` and `go test -race -count=1 ./...` pass (`ok dvbbridge 5.527s`). Item 13 (custom channel names overwritten on rescan) remains open as deferred. New findings to keep in mind:
+
+### Bugs & correctness
+
+#### 20. Logo uploads skip `fsync` before rename — Open
+
+[`logos.go:128–144`](logos.go#L128-L144)
+
+- **Problem:** `writeFileAtomic` (`main.go:72–92`) calls `f.Sync()` before `os.Rename`, whereas `storeLogo` writes, closes, and renames without `tmp.Sync()`. On a power cut, `state.json` can reference a zero-byte logo file.
+- **Fix:** Call `tmp.Sync()` before `tmp.Close()`.
+
+#### 21. Logo upload `Content-Type` check uses exact string equality — Open
+
+[`logos.go:64–67`](logos.go#L64-L67)
+
+- **Problem:** Unlike `requireJSON` (`http.go:35–42`), `updateLogo` compares `r.Header.Get("Content-Type")` directly without `mime.ParseMediaType`. Valid headers with parameters (e.g. `image/png; charset=binary`) are rejected with `415`.
+- **Fix:** Parse with `mime.ParseMediaType` before checking against `image/png`, `image/jpeg`, `image/gif`.
+
+#### 22. EPG `seen` CRC map is never pruned — Open
+
+[`epg.go:18`](epg.go#L18) · [`epg.go:96–110`](epg.go#L96-L110)
+
+- **Problem:** `e.seen` tracks every `(table, number, sid, tsid, onid)` CRC seen during the process lifetime and is never cleared or bounded in `Prune`. Over long uptimes with channel/mux changes it grows monotonically.
+- **Fix:** Clear or cap `e.seen` periodically (or drop entries whose `sid`/`tsid`/`onid` are no longer in `e.events`).
+
+#### 23. `ssdp.go` reads `a.state.DeviceID` without `a.mu.RLock()` — Open (minor)
+
+[`ssdp.go:19–23`](ssdp.go#L19-L23)
+
+- **Problem:** Safe today because `DeviceID` is initialized before `runSSDP` starts, but locking matches `http.go:64` and `http.go:591`.
+- **Fix:** Read `a.state.DeviceID` under `a.mu.RLock()`.
+
+### Security & hardening
+
+#### 24. Admin UI lacks basic security headers — Open
+
+[`http.go:291–294`](http.go#L291-L294)
+
+- **Problem:** `logos.go:25–26` sets `X-Content-Type-Options: nosniff` and a strict `Content-Security-Policy`, whereas the HTML page and API responses do not set `X-Content-Type-Options: nosniff` or `X-Frame-Options: DENY`.
+- **Fix:** Set those headers in `withAuth` or a small wrapper middleware.
+
+#### 25. Unauthenticated scan control on `/lineup.post` — Accepted tradeoff
+
+[`http.go:118–127`](http.go#L118-L127)
+
+- **Note:** Intentionally open for Plex compatibility (as documented in `README.md`), so anyone on the LAN can start or abort scans even when `-auth` is configured. Keep this in mind if exposing the service beyond a trusted LAN.
+
+### Performance & maintenance
+
+#### 26. Per-read 64 KiB allocation in the TS fan-out loop — Open
+
+[`pool.go:303`](pool.go#L303)
+
+- **Problem:** `buf := make([]byte, len(carry)+tsPacketSize*348)` allocates ~65 KiB on every `src.Read` iteration. On Raspberry Pi 1 (ARMv6), this creates steady GC pressure during live streaming.
+- **Fix:** Use a reusable read buffer or a small pool of chunk buffers.
+
+#### 27. Clean up untracked stale audit artifacts — Open
+
+- **Problem:** The repo root contains untracked `REPORT.md`, `FINDINGS-DETAIL.md`, `deep-audit-report.md`, and `findings.json` with inaccurate claims (e.g. referencing `/scripts/install.sh`, which does not exist, and a path-traversal fix in `scripts/patch-viewer.py` that is not present).
+- **Fix:** Delete or ignore those untracked files so they do not confuse future reviews.
+
+#### 28. Align `make test` with CI — Open
+
+[`Makefile:18–19`](Makefile#L18-L19) · [`.github/workflows/ci.yml:24–35`](.github/workflows/ci.yml#L24-L35)
+
+- **Problem:** GitHub CI runs `go test -race ./...`, `node --test tests/*.test.cjs`, and `python3 tests/test_install.py`, while `make test` only runs `go test ./...`.
+- **Fix:** Update the `test` target in `Makefile` to match CI (or add a `test-all` target).
+
+---
+
+## Follow-up review fixes (2026-12-28, branch fix/audit-followup)
+
+All open findings from the 2026-12-28 follow-up review are resolved except 25, which remains an accepted tradeoff.
+
+### Fixed
+
+**20. Logo uploads skip `fsync` before rename** — Fixed [`logos.go:128–144`]
+`storeLogo` now calls `tmp.Sync()` before `tmp.Close()`, matching `writeFileAtomic`, so a power cut can no longer leave `state.json` referencing a zero-byte logo.
+
+**21. Logo upload `Content-Type` check uses exact string equality** — Fixed [`logos.go:64–67`]
+`updateLogo` now parses the header with `mime.ParseMediaType` before comparing against `image/png`, `image/jpeg`, `image/gif`, so `image/png; charset=binary` is accepted.
+
+**22. EPG `seen` CRC map is never pruned** — Fixed [`epg.go:96–110`]
+`Prune` now drops `e.seen` entries whose `(onid, tsid, sid)` no longer has a live event, bounding the map over long uptimes.
+
+**23. `ssdp.go` reads `a.state.DeviceID` without `a.mu.RLock()`** — Fixed [`ssdp.go:19–23`]
+`ssdpTypes` now reads `DeviceID` under `a.mu.RLock()`.
+
+**24. Admin UI lacks basic security headers** — Fixed [`http.go:299–325`]
+`withAuth` now sets `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` on `/` and `/api/*` responses (authenticated or not).
+
+**26. Per-read 64 KiB allocation in the TS fan-out loop** — Fixed [`pool.go:303`]
+The session read loop reuses a single read buffer across iterations and copies each aligned chunk before handing it to subscribers, eliminating the per-read ~65 KiB allocation without a data race.
+
+**27. Clean up untracked stale audit artifacts** — Fixed
+Deleted untracked `REPORT.md`, `FINDINGS-DETAIL.md`, `deep-audit-report.md` and `findings.json` (they were already gitignored but present on disk with inaccurate claims).
+
+**28. Align `make test` with CI** — Fixed [`Makefile:18–22`]
+The `test` target now runs `go test -race ./...`, `node --test tests/*.test.cjs` and `python3 tests/test_install.py`, matching CI.
+
+### Still open (accepted tradeoff)
+
+**25. Unauthenticated scan control on `/lineup.post`** — Intentionally open for Plex compatibility (documented in `README.md`).
+
+### Verification
+
+`go vet ./...`, `gofmt -l .`, `go test -race -count=1 ./...`, `node --test tests/*.test.cjs` and `python3 tests/test_install.py` all pass (`make test` is green).

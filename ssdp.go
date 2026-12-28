@@ -17,6 +17,8 @@ import (
 var ssdpAddr = &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
 
 func (a *App) ssdpTypes() []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	return []string{"upnp:rootdevice", "urn:schemas-upnp-org:device:MediaServer:1", "uuid:" + a.state.DeviceID}
 }
 

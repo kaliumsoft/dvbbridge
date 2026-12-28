@@ -300,11 +300,14 @@ func (a *App) handler() http.Handler {
 // Auth when a credential is configured. Plex/HDHomeRun endpoints stay open
 // because that protocol cannot send credentials.
 func (a *App) withAuth(next http.Handler) http.Handler {
-	if a.authUser == "" {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			if a.authUser == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			u, p, ok := r.BasicAuth()
 			if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(a.authUser)) != 1 ||
 				subtle.ConstantTimeCompare([]byte(p), []byte(a.authPass)) != 1 {

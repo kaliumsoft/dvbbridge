@@ -96,15 +96,27 @@ func (e *EPG) Count() int {
 func (e *EPG) Prune(now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	kept := map[string]bool{}
 	for key, m := range e.events {
+		hasLive := false
 		for start, ev := range m {
 			if ev.Stop.Before(now.Add(-2 * time.Hour)) {
 				delete(m, start)
 				e.dirty = true
+			} else {
+				hasLive = true
 			}
+		}
+		if hasLive {
+			kept[key] = true
 		}
 		if len(m) == 0 {
 			delete(e.events, key)
+		}
+	}
+	for id := range e.seen {
+		if !kept[channelKey(id.onid, id.tsid, id.sid)] {
+			delete(e.seen, id)
 		}
 	}
 }
