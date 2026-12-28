@@ -17,7 +17,9 @@ rpi1: viewer-assets
 	GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o dvbbridge-rpi1 .
 
 test:
-	$(GO) test ./...
+	$(GO) test -race ./...
+	node --test tests/*.test.cjs
+	python3 tests/test_install.py
 
 install:
 	BIN="$(BIN)" DESTDIR="$(DESTDIR)" ./install.sh

@@ -9,6 +9,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -64,12 +65,11 @@ func (a *App) updateLogo(w http.ResponseWriter, r *http.Request) {
 	var data []byte
 	if r.Method == http.MethodPut {
 		// A non-form media type prevents cross-origin browser form submissions.
-		mt := r.Header.Get("Content-Type")
-		if mt != "image/png" && mt != "image/jpeg" && mt != "image/gif" {
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mt != "image/png" && mt != "image/jpeg" && mt != "image/gif" {
 			http.Error(w, "Use a PNG, JPEG or GIF image", 415)
 			return
 		}
-		var err error
 		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<10))
 		if err != nil {
 			http.Error(w, "Logo must be at most 512 KiB", 413)
@@ -133,6 +133,9 @@ func (a *App) storeLogo(data []byte) (string, error) {
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	closeErr := tmp.Close()
 	if err == nil {
 		err = closeErr

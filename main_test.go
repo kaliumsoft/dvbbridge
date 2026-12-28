@@ -668,3 +668,48 @@ func TestStreamFiltersService(t *testing.T) {
 		}
 	}
 }
+
+// Finding 22: EPG Prune must drop `seen` entries for channels no longer present.
+func TestEPGPruneClearsSeenForGoneChannels(t *testing.T) {
+	e := NewEPG()
+	gone := eitSectionID{table: 0x4E, number: 1, sid: 10, tsid: 20, onid: 30}
+	stay := eitSectionID{table: 0x4E, number: 1, sid: 20, tsid: 20, onid: 30}
+	e.seen[gone] = 1
+	e.seen[stay] = 2
+	old := time.Now().Add(-3 * time.Hour)
+	e.Add(channelKey(30, 20, 10), []Event{{Start: old, Stop: old.Add(time.Hour), Title: "gone"}})
+	e.Add(channelKey(30, 20, 20), []Event{{Start: time.Now(), Stop: time.Now().Add(time.Hour), Title: "stay"}})
+	e.Prune(time.Now())
+	if _, ok := e.seen[gone]; ok {
+		t.Fatal("seen entry for pruned channel not removed")
+	}
+	if _, ok := e.seen[stay]; !ok {
+		t.Fatal("seen entry for kept channel removed")
+	}
+}
+
+// Finding 23: ssdpTypes must read DeviceID under the state lock.
+func TestSSDPTypesReadsDeviceID(t *testing.T) {
+	a := testApp(t)
+	a.state.DeviceID = "DEADBEEF"
+	got := a.ssdpTypes()
+	if len(got) != 3 || got[2] != "uuid:DEADBEEF" {
+		t.Fatalf("ssdpTypes: %v", got)
+	}
+}
+
+// Finding 24: admin UI and API responses carry basic security headers.
+func TestAdminSecurityHeaders(t *testing.T) {
+	a := testApp(t)
+	a.state.Channels = []Channel{{ID: "a", Enabled: true, Mux: Mux{Frequency: 1}}}
+	for _, path := range []string{"/", "/api/channels", "/api/status"} {
+		w := httptest.NewRecorder()
+		a.handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("%s missing nosniff: %v", path, w.Header())
+		}
+		if w.Header().Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("%s missing DENY: %v", path, w.Header())
+		}
+	}
+}

@@ -296,8 +296,8 @@ func (s *session) run(prev *session) {
 	}
 	eit := newSectionAssembler()
 	var carry []byte
+	buf := make([]byte, tsPacketSize*348)
 	for {
-		buf := make([]byte, len(carry)+tsPacketSize*348)
 		copy(buf, carry)
 		n, err := src.Read(buf[len(carry):])
 		if err != nil {
@@ -313,7 +313,7 @@ func (s *session) run(prev *session) {
 		}
 		chunk := alignTS(buf[:len(carry)+n])
 		whole := len(chunk) - len(chunk)%tsPacketSize
-		carry = append([]byte(nil), chunk[whole:]...)
+		carry = append(carry[:0], chunk[whole:]...)
 		chunk = chunk[:whole]
 		if len(chunk) == 0 {
 			continue
@@ -329,7 +329,7 @@ func (s *session) run(prev *session) {
 		s.inputBytes += uint64(len(chunk))
 		for sub := range s.subs {
 			select {
-			case sub.C <- chunk:
+			case sub.C <- append([]byte(nil), chunk...):
 				s.peakQueue = max(s.peakQueue, len(sub.C))
 			default: // the client cannot keep up; disconnect it
 				s.peakQueue = cap(sub.C)
